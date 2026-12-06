@@ -2,8 +2,8 @@
 
 A low-level, memory-safe raw-socket HTTP client written in C, built for HTTP
 request smuggling / desync research. No libcurl, no normalization — `rawhttp`
-writes exactly the bytes you give it, which is what makes CL.TE, TE.CL, and
-CL.CL desync payloads possible in the first place.
+writes exactly the bytes you give it, which is what makes CL.TE, TE.CL,
+CL.CL, and TE.TE desync payloads possible in the first place.
 
 ```
 $ ./rawhttp --smuggle cl.te --target victim.lab:80 --probe
@@ -20,8 +20,8 @@ HTTP/1.1 200 OK
 
 - **[docs/USAGE.md](docs/USAGE.md)** — full, example-driven guide to every
   mode and flag. Start here.
-- **[docs/SMUGGLING.md](docs/SMUGGLING.md)** — CL.TE / TE.CL / CL.CL theory,
-  payload anatomy, and how to confirm a desync.
+- **[docs/SMUGGLING.md](docs/SMUGGLING.md)** — CL.TE / TE.CL / CL.CL / TE.TE
+  theory, payload anatomy, and how to confirm a desync.
 - **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — module map, request
   lifecycle, and the design decisions behind the non-obvious parts.
 
@@ -31,8 +31,9 @@ HTTP/1.1 200 OK
   HTTP/1.1 client (chunked/Content-Length aware, TLS with verification on).
 - **Raw** — `--raw FILE --target host:port`: sends FILE's bytes verbatim,
   zero normalization. `--raw2` sends a second payload on the same connection.
-- **Smuggle** — `--smuggle cl.te|te.cl|cl.cl --target host:port`: generates
-  and sends a desync payload. `--probe` fires a follow-up on the same
+- **Smuggle** — `--smuggle cl.te|te.cl|cl.cl|te.te --target host:port`:
+  generates and sends a desync payload. For `te.te`, `--te-obfs NAME` picks
+  the TE-header obfuscation to try. `--probe` fires a follow-up on the same
   connection to confirm a desync happened.
 - **Fuzz** — `--fuzz FILE --target host:port`: replays a mutation corpus
   against a marker-based template, diffs each result against a baseline.

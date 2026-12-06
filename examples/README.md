@@ -53,6 +53,19 @@ there is its own desync primitive distinct from CL.TE/TE.CL.
 # or: ./rawhttp --smuggle cl.cl --target target-host:80 --smuggled helloXXX --cl1 5 --cl2 8
 ```
 
+## smuggle_te_te.txt
+
+Both ends prefer `Transfer-Encoding`, so a plain chunked body wouldn't desync them. This payload
+carries a clean `Transfer-Encoding: chunked` **and** an obfuscated second TE header
+(`Transfer-Encoding: x`): the end that rejects the malformed line degrades to `Content-Length: 3`
+and reads only `8\r\n`, leaving `SMUGGLED\r\n0\r\n\r\n` dangling — the end that tolerates it stays
+in chunked mode. No single obfuscation works everywhere; try the `--te-obfs` variants in turn.
+
+```sh
+./rawhttp --raw examples/smuggle_te_te.txt --target target-host:80
+# or: ./rawhttp --smuggle te.te --target target-host:80 --te-obfs dupe
+```
+
 ## Legal
 
 Only point these at hosts you own or are explicitly authorized to test. See the top-level

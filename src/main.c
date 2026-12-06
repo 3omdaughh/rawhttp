@@ -118,14 +118,16 @@ static void print_usage(const char *argv0)
             "       --crlf              convert lone '\\n' to \"\\r\\n\" before sending (existing \\r\\n untouched)\n"
             "       --tls               use TLS for the raw connection\n"
             "\n"
-            "smuggling helper - generates and sends a CL.TE/TE.CL/CL.CL payload:\n"
-            "       --smuggle TECH      cl.te | te.cl | cl.cl\n"
+            "smuggling helper - generates and sends a CL.TE/TE.CL/CL.CL/TE.TE payload:\n"
+            "       --smuggle TECH      cl.te | te.cl | cl.cl | te.te\n"
             "       --target host:port  where to connect (required with --smuggle)\n"
             "       --path PATH         request path (default: /)\n"
             "       --smuggle-host H    Host header value (default: the --target host)\n"
             "       --smuggled TEST     bytes left dangling for the desynced side (default: SMUGGLED)\n"
             "       --cl1 N             override the first Content-Length value\n"
             "       --cl2 N             override CL.CL's second Content-Length value\n"
+            "       --te-obfs NAME      te.te only: TE obfuscation to try (default dupe):\n"
+            "                           dupe|space-colon|tab|leading-space|vert-tab|bad-value|nl|cr\n"
             "       --probe             send a plain follow-up GET on the same connection after the \n"
             "                           payload - a wrong-looking response to it is what actually\n"
             "                           confirms a desync happend\n"
@@ -382,7 +384,8 @@ static int run_raw_mode(const char *raw_file, const char *raw_file2, const char 
 
 static int run_smuggle_mode(const char *technique_name, const char *target,
                     const char *path, const char *smuggle_host, const char *smuggled,
-                    long cl1, long cl2, int probe, int use_tls, int insecure, int show_timing)
+                    long cl1, long cl2, const char *te_obfs_name,
+                    int probe, int use_tls, int insecure, int show_timing)
 {
     if (!target)
     {
@@ -394,8 +397,24 @@ static int run_smuggle_mode(const char *technique_name, const char *target,
     rh_err err = rh_smuggle_parse_technique(technique_name, &technique);
     if (err != RH_OK)
     {
-        fprintf(stderr, "[!] error: unknown --smuggle technique '%s' (want cl.te, te.cl, cl.cl)\n", technique_name);
+        fprintf(stderr, "[!] error: unknown --smuggle technique '%s' (want cl.te, te.cl, cl.cl, te.te)\n", technique_name);
         return 1;
+    }
+
+    rh_te_obfs te_obfs = RH_TE_OBFS_DUPE; /* default; only used by te.te */
+    if (te_obfs_name)
+    {
+        if (technique != RH_SMUGGLE_TE_TE)
+        {
+            fprintf(stderr, "[!] error: --te-obfs only applies to --smuggle te.te\n");
+            return 1;
+        }
+        if (rh_smuggle_parse_obfs(te_obfs_name, &te_obfs) != RH_OK)
+        {
+            fprintf(stderr, "[!] error: unknown --te-obfs '%s' (want dupe, space-colon, tab, "
+                    "leading-space, vert-tab, bad-value, nl, cr)\n", te_obfs_name);
+            return 1;
+        }
     }
 
     char *host                  = NULL;
@@ -410,7 +429,7 @@ static int run_smuggle_mode(const char *technique_name, const char *target,
     const char *host_header = smuggle_host ? smuggle_host : host;
 
     rh_buf payload;
-    err = rh_smuggle_build(technique, host_header, path, smuggled, cl1, cl2, &payload);
+    err = rh_smuggle_build(technique, host_header, path, smuggled, cl1, cl2, te_obfs, &payload);
     if (err != RH_OK)
     {
         fprintf(stderr, "[!] failed to build smuggling payload: %s\n", rh_strerror(err));
@@ -869,6 +888,7 @@ signed main(int argc, char** argv)
     const char *smuggled                = "SMUGGLED";
     long cl1                            = -1;
     long cl2                            = -1;
+    const char *te_obfs_name            = NULL;
     int probe                           = 0;
     int show_timing                     = 0;
 
@@ -990,6 +1010,16 @@ signed main(int argc, char** argv)
                 return 1;
             }
             cl2 = strtol(argv[++i], NULL, 10);
+        }
+        else if (strcmp(argv[i], "--te-obfs") == 0)
+        {
+            if (i+1 >= argc)
+            {
+                print_usage(argv[0]);
+                free(headers);
+                return 1;
+            }
+            te_obfs_name = argv[++i];
         }
         else if (strcmp(argv[i], "--probe") == 0) probe = 1;
         else if (strcmp(argv[i], "--timing") == 0) show_timing = 1;
@@ -1200,7 +1230,7 @@ signed main(int argc, char** argv)
         free(headers);
         if (have_data_file_buf) rh_buf_free(&data_file_buf);
         return run_smuggle_mode(smuggle_technique, target, smuggle_path, smuggle_host,
-                smuggled, cl1, cl2, probe, use_tls, insecure, show_timing);
+                smuggled, cl1, cl2, te_obfs_name, probe, use_tls, insecure, show_timing);
     }
 
     if (fuzz_file)

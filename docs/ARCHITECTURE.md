@@ -53,7 +53,7 @@ and fuzz harnesses link the library directly.
 | `internal.h` | The header-line parser shared **only** between `response.c` and `chunked.c`, so regular headers and chunked trailers parse identically. |
 | `client.{c,h}` | `rh_client_request()`: one full protocol-aware round trip. The shared engine behind normal mode **and** the scanner. |
 | `raw.{c,h}` | Target parsing, verbatim file loading (+ optional CRLF fixup), and the raw send/dump + same-connection send-sequence with timing. |
-| `smuggle.{c,h}` | Technique parsing and the CL.TE / TE.CL / CL.CL payload builders. |
+| `smuggle.{c,h}` | Technique parsing and the CL.TE / TE.CL / CL.CL / TE.TE payload builders. |
 | `fuzz.{c,h}` | The built-in 12-payload corpus and marker substitution. |
 | `scan.{c,h}` | A pthread worker pool over a shared work index; per-target results in input order. |
 | `output.{c,h}` | `rh_json_escape` and `rh_base64_encode` — pure byte→byte transforms for `--output json`. |

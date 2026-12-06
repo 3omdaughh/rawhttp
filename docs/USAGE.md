@@ -55,7 +55,7 @@ make fuzz-replay   # gcc + ASan: replay the seed corpus once (no clang needed)
 |------|---------|--------------|
 | **Normal** | a `URL` argument | Real HTTP/1.1 client: builds the request, frames the response (chunked / Content-Length / until-close), TLS with verification on. |
 | **Raw** | `--raw FILE --target H:P` | Sends `FILE`'s bytes **verbatim**, zero normalization. Dumps whatever comes back. |
-| **Smuggle** | `--smuggle TECH --target H:P` | Generates and sends a CL.TE / TE.CL / CL.CL desync payload. |
+| **Smuggle** | `--smuggle TECH --target H:P` | Generates and sends a CL.TE / TE.CL / CL.CL / TE.TE desync payload. |
 | **Fuzz** | `--fuzz FILE --target H:P` | Replays a mutation corpus against a template, diffs each result vs a baseline. |
 | **Scan** | `--scan-file FILE` | Fetches many URLs concurrently (pthreads), one result line each. |
 
@@ -171,7 +171,7 @@ rawhttp --raw req.txt --target victim.lab:80
 ## 3. Smuggle mode
 
 ```
-rawhttp --smuggle cl.te|te.cl|cl.cl --target host:port [options]
+rawhttp --smuggle cl.te|te.cl|cl.cl|te.te --target host:port [options]
 ```
 
 Generates a request-smuggling payload and sends it like raw mode. See
@@ -179,13 +179,14 @@ Generates a request-smuggling payload and sends it like raw mode. See
 
 | Flag | Meaning | Default |
 |------|---------|---------|
-| `--smuggle TECH` | `cl.te`, `te.cl`, or `cl.cl` (case-insensitive). | — |
+| `--smuggle TECH` | `cl.te`, `te.cl`, `cl.cl`, or `te.te` (case-insensitive). | — |
 | `--target host:port` | Where to connect. | — |
 | `--path PATH` | Request path. | `/` |
 | `--smuggle-host H` | `Host` header value. | the `--target` host |
 | `--smuggled BYTES` | The bytes left dangling for the desynced back-end. | `SMUGGLED` |
 | `--cl1 N` | Override the first `Content-Length`. | technique default |
 | `--cl2 N` | Override CL.CL's second `Content-Length`. | technique default |
+| `--te-obfs NAME` | TE.TE only: which TE-header obfuscation to send — `dupe`, `space-colon`, `tab`, `leading-space`, `vert-tab`, `bad-value`, `nl`, or `cr`. | `dupe` |
 | `--probe` | After the payload, send a plain follow-up `GET /rawhttp-probe` on the **same connection**. A wrong-looking response to the probe is what actually confirms a desync. | off |
 
 ### Examples
@@ -200,6 +201,10 @@ rawhttp --smuggle te.cl --target victim.lab:80 \
 
 # CL.CL with a deliberate header disagreement
 rawhttp --smuggle cl.cl --target victim.lab:80 --cl1 6 --cl2 0
+
+# TE.TE: try each TE-header obfuscation until a front/back pair disagrees
+rawhttp --smuggle te.te --target victim.lab:80 --te-obfs space-colon --probe
+rawhttp --smuggle te.te --target victim.lab:80 --te-obfs tab --probe
 ```
 
 The default payloads match PortSwigger's reference bytes; see
