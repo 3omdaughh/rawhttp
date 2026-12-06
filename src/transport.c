@@ -248,15 +248,19 @@ rh_err rh_transport_tls_init(rh_transport *t, int fd, const char *hostname, int 
 
     SSL_set_tlsext_host_name(ctx->ssl, hostname); // SNI
     
-    if (!insecure && !SSL_set1_host(ctx->ssl, hostname))
+    if (!insecure && !X509_VERIFY_PARAM_set1_host(SSL_get0_param(ctx->ssl), hostname, 0))
     {
        /*
         * tells OpenSSL to check the cert's subject/SAN against
         * `hostname` during SSL_connect's verification - without this,
         * SSL_CTX_set_verify only checks the chain of trust, NOT that
-        * the cert is actually for the host we're talking to. 
+        * the cert is actually for the host we're talking to.
+        *
+        * SSL_set1_host() did exactly this but is deprecated as of OpenSSL
+        * 4.0; X509_VERIFY_PARAM_set1_host() on the SSL's own verify param
+        * is the non-deprecated equivalent (len 0 => NUL-terminated string).
         * */
-        LOG_DEBUG("[!] SSL_set1_host failed");
+        LOG_DEBUG("[!] X509_VERIFY_PARAM_set1_host failed");
         goto fail;
     }
 
