@@ -24,6 +24,10 @@
 #include "rawhttp_/transport.h"
 #include "rawhttp_/url.h"
 
+#ifdef RAWHTTP_TUI
+#include "tui/tui.h"
+#endif
+
 /* Terminal width for banner sizing: TIOCGWINSZ on stderr, then $COLUMNS,
  * else a sane 80. */
 static int term_width(void)
@@ -89,6 +93,9 @@ static void print_banner(void)
         if (color) fputs("\x1b[1;3;36mrawhttp\x1b[0m\n", stderr);
         else       fputs("rawhttp\n", stderr);
     }
+
+    if (color) fputs("\x1b[2m        Author: Mohamed Emad  <3omdaughh@proton.me>\x1b[0m\n\n", stderr);
+    else       fputs("        Author: Mohamed Emad  <3omdaughh@proton.me>\n\n", stderr);
 }
 
 static void print_usage(const char *argv0)
@@ -96,6 +103,7 @@ static void print_usage(const char *argv0)
     fprintf(stderr, 
             "[~] usage: %s [options] http[s]://host[:port]/path\n"
             "           %s --raw FILE --target host:port [options]\n"
+            "           %s -T | --tui            launch the interactive TUI (ncurses)\n"
             "  -X,  --method METHOD     HTTP method (default: GET, or POST if -d/--data-file given)\n"
             "  -H   'Name: Value'       add a request header (repeatable)\n"
             "  -d,  --data DATA         request body, literal string\n"
@@ -143,7 +151,7 @@ static void print_usage(const char *argv0)
             "       --scan-file FILE    file of URLs, one per line (blank lines and '#' comments skipped)\n"
             "       --concurrency N     worker threads (default: 1; clamped to the target count)\n"
             "                           honors --timeout/--proxy/--output (json emits a JSON array)\n",
-            argv0, argv0);
+            argv0, argv0, argv0);
 }
 
 /* Splite "Name: value" in place (mutating argv - fine for a short-lived CLI process and
@@ -870,6 +878,24 @@ static int run_scan_mode(const char *scan_file, int insecure, int concurrency,
 signed main(int argc, char** argv)
 {
     signal(SIGPIPE, SIG_IGN);
+
+    /* Optional interactive front-end. -T/--tui launches the ncurses TUI and
+     * is standalone: it ignores every other flag and never touches the CLI
+     * code paths below, so existing behavior is unchanged. */
+    for (int i = 1; i < argc; i++)
+    {
+        if (strcmp(argv[i], "-T") == 0 || strcmp(argv[i], "--tui") == 0)
+        {
+#ifdef RAWHTTP_TUI
+            return rh_tui_run();
+#else
+            fprintf(stderr, "[!] this build was compiled without TUI support "
+                            "(built with TUI=0); rebuild with the default `make`\n");
+            return 1;
+#endif
+        }
+    }
+
     print_banner();
 
     int insecure                        = 0;

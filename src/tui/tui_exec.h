@@ -1,0 +1,52 @@
+#ifndef RAWHTTP_TUI_EXEC_H
+#define RAWHTTP_TUI_EXEC_H
+
+#include <pthread.h>
+
+#include "rawhttp_/buf.h"
+#include "tui/tui_config.h"
+
+/*
+ * Execution bridge: turns a validated rh_tui_config into the existing library
+ * calls, on a worker thread, writing results into a mutex-protected buffer the
+ * ncurses main thread polls. No networking or protocol logic lives here - it
+ * only orchestrates rh_client_request / rh_raw_* / rh_smuggle_build /
+ * rh_fuzz_* / rh_scan_run, exactly as the CLI does.
+ */
+
+typedef enum
+{
+    RH_LAYOUT_SPLIT = 0,  /* request | response panes (normal/raw/smuggle) */
+    RH_LAYOUT_LOG,        /* single scrolling log (fuzz/scan)              */
+} rh_tui_layout;
+
+typedef struct
+{
+    pthread_mutex_t lock;
+
+    int started;
+    int done;             /* worker has finished (success or failure)      */
+    int rc;               /* 0 = ok, non-zero = failure                    */
+
+    rh_tui_layout layout;
+    rh_buf request;       /* SPLIT: left-pane bytes (readable repr)        */
+    rh_buf response;      /* SPLIT: right-pane bytes; LOG: whole log       */
+
+    char status[256];     /* short status / error line (banner)            */
+    char title[256];      /* results-screen title: "rawhttp | Mode | tgt" */
+} rh_tui_result;
+
+/* Zero/one-time init and teardown of the shared result object. */
+int  rh_tui_result_init(rh_tui_result *r);
+void rh_tui_result_free(rh_tui_result *r);
+
+/*
+ * Launch the worker for `cfg`. A private copy of cfg is taken, so the caller
+ * may keep editing its own. Returns 0 on success (thread started), non-zero if
+ * the thread could not be created. On success the caller must later call
+ * rh_tui_exec_join().
+ */
+int  rh_tui_exec_start(rh_tui_result *r, const rh_tui_config *cfg, pthread_t *out_thread);
+void rh_tui_exec_join(pthread_t thread);
+
+#endif /* RAWHTTP_TUI_EXEC_H */

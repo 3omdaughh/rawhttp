@@ -44,17 +44,43 @@ Global flags (all modes): `--timeout MS`, `--proxy host:port`,
 `--output raw|pretty|json`, `--insecure`, `--timing`. Run `./rawhttp --help`
 for everything, or see [`examples/`](examples/) for ready-to-use payloads.
 
+## Interactive TUI
+
+Prefer configuring and running interactively? Launch the built-in,
+Vim-inspired terminal UI:
+
+```sh
+./rawhttp -T          # or: ./rawhttp --tui
+```
+
+It is an **optional front-end over the exact same engine** — same networking,
+same raw-byte preservation — not a second client. Pick a mode from a menu,
+fill in only the options that mode supports, run it, and inspect the request
+and response in two scrollable windows. `j/k` scroll, `gg`/`G` jump,
+`Ctrl+w w` switches windows, `i` edits a field, `?` opens help, `q` quits.
+Fuzz and Scan show a scrollable results log instead of a request/response
+split. The CLI is completely unchanged; the TUI just collects input and calls
+the same functions. See [docs/USAGE.md](docs/USAGE.md#interactive-tui-rawhttp--t)
+for the full key map and workflow.
+
 ## Build
 
 Requires a C11 compiler and OpenSSL development headers (`libssl-dev` on
-Debian/Ubuntu; already present via the base `openssl` package on Arch).
+Debian/Ubuntu; already present via the base `openssl` package on Arch). The
+TUI additionally needs ncurses development headers (`libncurses-dev` /
+`ncurses`); it is on by default and can be turned off.
 
 ```sh
-make            # release build -> ./rawhttp
+make            # release build -> ./rawhttp (CLI + TUI)
+make TUI=0      # CLI-only build, no ncurses dependency
 make debug      # ASan + UBSan build
 make test       # build + run the unit suite (ASan/UBSan)
 make clean
 ```
+
+A `TUI=0` build keeps every CLI feature; `-T`/`--tui` then prints a short
+"not compiled in" message. The static library and the test suite never link
+ncurses — only the final CLI binary does.
 
 Fuzzing (optional):
 

@@ -3,18 +3,38 @@ STD     := -std=c11
 WARN    := -Wall -Wextra -Werror
 INCLUDE := -Iinclude
 
-# Base flags so any target (incl. a direct `make librawhttp.a`) compiles with
-# the include path. release/debug override this with their own optimization
-# and sanitizer settings.
-CFLAGS  := $(STD) $(WARN) $(INCLUDE) -O2 -g
-
-# Extra libs get appended here as phases land: -lssl -lcrypto (T2.5), -lpthread (T4.2)
-LDLIBS  := -lssl -lcrypto -lpthread
-
 SRC_DIR   := src
 BUILD_DIR := build
 BIN       := rawhttp
 LIB       := librawhttp.a
+
+# --- Interactive TUI (ncurses) ----------------------------------------------
+# On by default. `make TUI=0` builds a CLI-only binary with no ncurses
+# dependency; -T/--tui then prints a "not compiled in" message. The TUI never
+# touches the library or its tests - only the final CLI binary links ncurses.
+TUI         ?= 1
+TUI_SRC_DIR := src/tui
+
+ifeq ($(TUI),1)
+  TUI_SRCS       := $(wildcard $(TUI_SRC_DIR)/*.c)
+  TUI_OBJS       := $(patsubst $(TUI_SRC_DIR)/%.c,$(BUILD_DIR)/tui/%.o,$(TUI_SRCS))
+  NCURSES_LIBS   := $(shell pkg-config --libs ncursesw 2>/dev/null || echo -lncurses)
+  NCURSES_CFLAGS := $(shell pkg-config --cflags ncursesw 2>/dev/null)
+  TUI_CFLAGS     := -DRAWHTTP_TUI -Isrc $(NCURSES_CFLAGS)
+  TUI_LDLIBS     := $(NCURSES_LIBS)
+else
+  TUI_OBJS       :=
+  TUI_CFLAGS     :=
+  TUI_LDLIBS     :=
+endif
+
+# Base flags so any target (incl. a direct `make librawhttp.a`) compiles with
+# the include path. release/debug override this with their own optimization
+# and sanitizer settings.
+CFLAGS  := $(STD) $(WARN) $(INCLUDE) $(TUI_CFLAGS) -O2 -g
+
+# Extra libs get appended here as phases land: -lssl -lcrypto (T2.5), -lpthread (T4.2)
+LDLIBS  := -lssl -lcrypto -lpthread $(TUI_LDLIBS)
 
 TEST_DIR       := tests
 TEST_BUILD_DIR := build/tests
@@ -43,15 +63,15 @@ FUZZ_REPLAY_BINS := $(patsubst $(FUZZ_DIR)/%.c,$(FUZZ_BUILD_DIR)/%-replay,$(FUZZ
 
 all: release
 
-release: CFLAGS := $(STD) $(WARN) $(INCLUDE) -O2 -g
+release: CFLAGS := $(STD) $(WARN) $(INCLUDE) $(TUI_CFLAGS) -O2 -g
 release: $(BIN)
 
-debug: CFLAGS := $(STD) $(WARN) $(INCLUDE) -O0 -g -fsanitize=address,undefined
+debug: CFLAGS := $(STD) $(WARN) $(INCLUDE) $(TUI_CFLAGS) -O0 -g -fsanitize=address,undefined
 debug: LDFLAGS += -fsanitize=address,undefined
 debug: $(BIN)
 
-$(BIN): $(OBJS)
-	$(CC) $(OBJS) -o $@ $(LDFLAGS) $(LDLIBS)
+$(BIN): $(OBJS) $(TUI_OBJS)
+	$(CC) $(OBJS) $(TUI_OBJS) -o $@ $(LDFLAGS) $(LDLIBS)
 
 $(LIB): $(LIB_OBJS)
 	ar rcs $@ $(LIB_OBJS)
@@ -59,8 +79,14 @@ $(LIB): $(LIB_OBJS)
 $(BUILD_DIR)/%.o: $(SRC_DIR)/%.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
+$(BUILD_DIR)/tui/%.o: $(TUI_SRC_DIR)/%.c | $(BUILD_DIR)/tui
+	$(CC) $(CFLAGS) -c $< -o $@
+
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
+
+$(BUILD_DIR)/tui:
+	mkdir -p $(BUILD_DIR)/tui
 
 # Build + run every tests/*.c against the lib, under ASan/UBSan. Fails the
 # target if any suite exits non-zero.
@@ -81,6 +107,14 @@ test: $(TEST_BINS)
 
 $(TEST_BUILD_DIR)/%: $(TEST_DIR)/%.c $(LIB) | $(TEST_BUILD_DIR)
 	$(CC) $(CFLAGS) $< $(LIB) -o $@ $(LDFLAGS) $(LDLIBS)
+
+# TUI logic test: compiles the ncurses-free TUI modules directly (no ncurses
+# linkage needed) against the library. This explicit rule overrides the
+# generic one above for test_tui, and builds even when TUI=0.
+TUI_CORE_SRCS := $(TUI_SRC_DIR)/tui_keys.c $(TUI_SRC_DIR)/tui_config.c \
+                 $(TUI_SRC_DIR)/tui_lines.c $(TUI_SRC_DIR)/tui_exec.c
+$(TEST_BUILD_DIR)/test_tui: $(TEST_DIR)/test_tui.c $(TUI_CORE_SRCS) $(LIB) | $(TEST_BUILD_DIR)
+	$(CC) $(CFLAGS) -Isrc $(TEST_DIR)/test_tui.c $(TUI_CORE_SRCS) $(LIB) -o $@ $(LDFLAGS) $(LDLIBS)
 
 $(TEST_BUILD_DIR):
 	mkdir -p $(TEST_BUILD_DIR)

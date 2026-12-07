@@ -19,6 +19,7 @@ A complete, example-driven reference for every mode and flag.
 - [3. Smuggle mode](#3-smuggle-mode)
 - [4. Fuzz mode](#4-fuzz-mode)
 - [5. Scan mode](#5-scan-mode)
+- [Interactive TUI (`rawhttp -T`)](#interactive-tui-rawhttp--t)
 - [Output formats](#output-formats)
 - [Timeouts](#timeouts)
 - [Proxying (Burp / upstream)](#proxying-burp--upstream)
@@ -34,11 +35,16 @@ Requires a C11 compiler and OpenSSL headers.
 ```sh
 # Debian/Ubuntu: sudo apt-get install libssl-dev
 # Arch:          already present via the base `openssl` package
-make            # release build -> ./rawhttp
+make            # release build -> ./rawhttp (CLI + TUI)
+make TUI=0      # CLI-only build, no ncurses dependency
 make debug      # same, with AddressSanitizer + UBSan
 make test       # build + run the unit suite (ASan/UBSan)
 make clean
 ```
+
+The interactive TUI (below) additionally needs ncurses headers
+(`libncurses-dev` on Debian/Ubuntu, `ncurses` on Arch). It is enabled by
+default; `make TUI=0` builds a CLI-only binary with no ncurses dependency.
 
 Fuzzing (optional, needs clang for libFuzzer):
 
@@ -287,6 +293,82 @@ rawhttp --scan-file targets.txt --concurrency 8 --output json > results.json
 
 Table columns: `URL  STATUS  LEN  TTFB(ms)  TOTAL(ms)`; failed targets show
 `-` and the error in parentheses.
+
+---
+
+## Interactive TUI (`rawhttp -T`)
+
+For interactive use, launch the ncurses front-end:
+
+```sh
+./rawhttp -T          # or --tui
+```
+
+It is an **additional interface over the same engine**, not a second client:
+it collects your input, configures the chosen mode, calls the exact same
+library functions the CLI uses, and shows the result. Raw request bytes are
+never modified for display — what you see sent is what goes on the wire.
+
+The TUI refuses to start unless stdin and stdout are an interactive terminal
+(so pipes and redirects fall back to the CLI), and it reports when the
+terminal is too small (minimum 40×10). The terminal is always restored on
+exit, including on `Ctrl+C`.
+
+### Flow
+
+1. **Main menu** — choose an operating mode (Normal, Raw, Smuggle, Fuzz, Scan).
+2. **Configuration** — a form exposing only the options that mode supports,
+   pre-filled with the same defaults as the CLI. Required fields are validated
+   before execution.
+3. **Results** — Normal/Raw/Smuggle show two scrollable windows
+   (**REQUEST** | **RESPONSE**); Fuzz/Scan show a single scrollable results
+   log. Press `Esc` to return to the configuration form and run again.
+
+### Key map
+
+A simple two-mode (Vim-like) model: **NAV** for navigation, **INSERT** for
+text entry. The current mode is shown in the status bar.
+
+| Key | Action |
+| --- | ------ |
+| `j` / `↓` | move / scroll down |
+| `k` / `↑` | move / scroll up |
+| `h` / `l` | move left / right (pan long lines; cursor in INSERT) |
+| `gg` | jump to beginning |
+| `G` | jump to end |
+| `Ctrl+w w` | switch between the REQUEST and RESPONSE windows |
+| `Enter` | select / cycle a choice / **Execute** |
+| `i` | enter INSERT mode on a text field |
+| `Esc` | leave INSERT, or go back a screen |
+| `Tab` | inserts a literal tab in INSERT (**never** switches windows) |
+| `?` | contextual help |
+| `q` | quit |
+
+**Window switching is a real two-key sequence**, exactly like Vim: press
+`Ctrl+w`, release it, then press `w`. `Ctrl+w` on its own does nothing until
+the next key; if that key is not `w` it is handled normally and nothing is
+lost. In INSERT mode text entry always wins — `j`, `k`, `h`, `l`, `Tab`, and
+`Ctrl+w` are all literal input there, so editing a URL or header is never
+hijacked by a navigation shortcut.
+
+### Editing a field
+
+Move to a field with `j`/`k`. For text/file/number fields press `i` (or
+`Enter`) to edit, type, and `Esc` to confirm. For choice fields (e.g. output
+format, smuggle technique) and toggles (e.g. TLS, Insecure), `Enter` or
+`h`/`l` cycle the value. Move to the **[ Execute ]** row and press `Enter` to
+run; validation errors appear in the status bar.
+
+### Notes & limits
+
+- Execution runs on a worker thread, so the UI never freezes during a request;
+  a spinner shows while it works.
+- Very large responses are rendered up to an 8&nbsp;MiB view window (panes show
+  a "truncated" marker past that); the full bytes are kept intact in memory and
+  are never altered.
+- On quit while a request is still in flight, the terminal is restored first,
+  then the tool waits for the in-flight network operation to finish (bounded by
+  `--timeout`/the field's timeout if set).
 
 ---
 

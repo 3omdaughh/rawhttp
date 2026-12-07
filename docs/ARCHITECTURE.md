@@ -57,7 +57,30 @@ and fuzz harnesses link the library directly.
 | `fuzz.{c,h}` | The built-in 12-payload corpus and marker substitution. |
 | `scan.{c,h}` | A pthread worker pool over a shared work index; per-target results in input order. |
 | `output.{c,h}` | `rh_json_escape` and `rh_base64_encode` — pure byte→byte transforms for `--output json`. |
-| `main.c` | CLI parsing, mode dispatch, the three response renderers, and the banner. |
+| `main.c` | CLI parsing, mode dispatch, the three response renderers, the banner, and the `-T`/`--tui` hand-off to `rh_tui_run()`. |
+
+### TUI front-end (`src/tui/`, optional)
+
+A second, interactive front-end that sits **beside** `main.c`, not beneath it:
+it reuses the same library functions and never reimplements networking,
+parsing, or payload generation. Compiled only when `RAWHTTP_TUI` is defined
+(Makefile default; `make TUI=0` omits it and the ncurses link). The modules
+split UI rendering from input handling from execution so the non-visual logic
+is unit-testable without a terminal:
+
+| File | Responsibility | ncurses? |
+|------|----------------|:--------:|
+| `tui_keys.{c,h}` | The Vim key **state machine**: NAV/INSERT modes, the `Ctrl+w`→`w` pending sequence, `gg`. One key → one high-level action. Pure. | no |
+| `tui_config.{c,h}` | Per-mode field model (only the options each CLI mode supports), defaults, and required-input validation. Pure. | no |
+| `tui_lines.{c,h}` | Capped lazy line-offset index for scrolling large buffers in O(viewport). Pure. | no |
+| `tui_exec.{c,h}` | Bridges a validated config to `rh_client_request` / `rh_raw_*` / `rh_smuggle_build` / `rh_fuzz_*` / `rh_scan_run` on a **worker thread**, writing into a mutex-protected result buffer. No networking of its own. | no |
+| `tui_view.{c,h}` | ncurses rendering of the config and results screens, the two-window split, frames, and the line viewport. | yes |
+| `tui.{c,h}` | `rh_tui_run()`: tty guards, ncurses init/teardown (restored even on `Ctrl+C`), the screen state machine, the main loop, and the menu/help screens. | yes |
+
+Rendering stays on the main thread; only the blocking network work runs on the
+worker, so the UI never freezes. Request bytes shown in the REQUEST pane are
+built by the same `rh_request_build` / `rh_smuggle_build` the CLI uses — the
+UI renders a readable view but never alters the bytes sent.
 
 ---
 
@@ -149,10 +172,16 @@ bytes, and the banner is additionally gated on `isatty(stderr)`.
 
 ## Build & test topology
 
-- `make` / `make debug` → `./rawhttp` (release, or ASan+UBSan).
-- `librawhttp.a` = every `src/*.c` **except** `main.c`.
+- `make` / `make debug` → `./rawhttp` (release, or ASan+UBSan). The TUI
+  (`src/tui/*.c`) is compiled into the binary and linked against ncurses by
+  default; `make TUI=0` omits both and builds a CLI-only binary.
+- `librawhttp.a` = every `src/*.c` **except** `main.c`. The `src/tui/` tree is
+  **not** in the library — only the CLI binary pulls it in, so the lib and its
+  tests never depend on ncurses.
 - `make test` → one binary per `tests/*.c`, linked against the lib under
-  ASan/UBSan, run and aggregated.
+  ASan/UBSan, run and aggregated. `test_tui.c` additionally compiles the
+  ncurses-free TUI modules directly (keys/config/lines/exec) and is built even
+  under `TUI=0`.
 - `make fuzz` (clang) / `make fuzz-replay` (gcc) → the libFuzzer targets in
   `tests/fuzz/`, driven through a mem-buffer transport (see
   [fuzz harness](../tests/fuzz/)).
@@ -167,5 +196,7 @@ bytes, and the banner is additionally gated on `isatty(stderr)`.
 - **New smuggling technique**: add a `build_*` in `smuggle.c` and a case in
   `rh_smuggle_build` / `rh_smuggle_parse_technique`.
 - **New output format**: add a renderer in `main.c` and a `--output` value.
+- **New TUI field**: add a field id + `push()` in `tui_config.c` and read it by
+  id in `tui_exec.c`; no change to the key machine or renderer needed.
 - **New fuzz target**: drop a `fuzz_*.c` in `tests/fuzz/` exposing
   `LLVMFuzzerTestOneInput`; the Makefile discovers it.
