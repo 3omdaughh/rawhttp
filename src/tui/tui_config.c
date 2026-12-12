@@ -10,9 +10,11 @@ static const char *const choices_scanout[] = { "raw", "json", NULL };
 static const char *const choices_tech[]    = { "cl.te", "te.cl", "cl.cl", "te.te", NULL };
 static const char *const choices_obfs[]    = { "dupe", "space-colon", "tab", "leading-space",
                                                "vert-tab", "bad-value", "nl", "cr", NULL };
+static const char *const choices_h2tech[]  = { "cl", "te", "crlf", NULL };
 
 static const char *mode_names[RH_MODE_COUNT] = {
     "Normal HTTP Client", "Raw HTTP", "Request Smuggling", "Fuzzing", "Scanning",
+    "HTTP/2 Client", "HTTP/2 Smuggling",
 };
 static const char *mode_descs[RH_MODE_COUNT] = {
     "Protocol-aware GET/POST with headers, body, proxy and output formats",
@@ -20,6 +22,8 @@ static const char *mode_descs[RH_MODE_COUNT] = {
     "Generate and send a CL.TE/TE.CL/CL.CL/TE.TE desync payload",
     "Replay a mutation corpus against a template, diff vs baseline",
     "Fetch many URLs concurrently, one result line each",
+    "Send one HTTP/2 request on stream 1, decode the response (ALPN h2 / h2c)",
+    "HTTP/2 -> HTTP/1.1 downgrade desync (H2.CL / H2.TE / H2.CRLF)",
 };
 
 const char *rh_tui_mode_name(rh_tui_mode_id m)
@@ -147,6 +151,52 @@ static void init_scan(rh_tui_config *c)
     f = push(c, RH_F_INSECURE, "Skip TLS verify", RH_FLD_TOGGLE);
 }
 
+static void init_h2(rh_tui_config *c)
+{
+    rh_tui_field *f;
+    f = push(c, RH_F_TARGET, "Target", RH_FLD_TEXT);
+    f->required = 1; f->hint = "host:port";
+    f = push(c, RH_F_PATH, "Path", RH_FLD_TEXT); set_text(f, "/");
+    f->hint = ":path";
+    f = push(c, RH_F_SMUGHOST, "Authority", RH_FLD_TEXT);
+    f->hint = ":authority (blank = target host)";
+    f = push(c, RH_F_METHOD, "Method", RH_FLD_TEXT);
+    f->hint = "blank = GET (or POST if body given)";
+    f = push(c, RH_F_HEADERS, "Headers", RH_FLD_TEXT);
+    f->hint = "Name: Value | Name: Value - sent verbatim (any bytes)";
+    f = push(c, RH_F_BODY, "Body", RH_FLD_TEXT);
+    f->hint = "literal DATA body (-d)";
+    f = push(c, RH_F_H2C, "Cleartext h2c", RH_FLD_TOGGLE);
+    f->hint = "prior-knowledge h2c, no TLS (--h2c)";
+    f = push(c, RH_F_INSECURE, "Skip TLS verify", RH_FLD_TOGGLE); f->hint = "--insecure";
+    f = push(c, RH_F_TIMING, "Timing", RH_FLD_TOGGLE); f->hint = "report TTFB/total";
+    f = push(c, RH_F_TIMEOUT, "Timeout (ms)", RH_FLD_NUMBER); set_text(f, "0");
+    f = push(c, RH_F_PROXY, "Proxy", RH_FLD_TEXT); f->hint = "host:port (blank = none)";
+}
+
+static void init_h2smuggle(rh_tui_config *c)
+{
+    rh_tui_field *f;
+    f = push(c, RH_F_TARGET, "Target", RH_FLD_TEXT);
+    f->required = 1; f->hint = "host:port";
+    f = push(c, RH_F_H2TECH, "Technique", RH_FLD_CHOICE);
+    f->choices = choices_h2tech; f->choice = 0; f->hint = "cl | te | crlf";
+    f = push(c, RH_F_PATH, "Path", RH_FLD_TEXT); set_text(f, "/");
+    f = push(c, RH_F_SMUGHOST, "Authority", RH_FLD_TEXT);
+    f->hint = ":authority (blank = target host)";
+    f = push(c, RH_F_SMUGGLED, "Smuggled bytes", RH_FLD_TEXT); set_text(f, "SMUGGLED");
+    f->required = 1;
+    f = push(c, RH_F_CL1, "CL override", RH_FLD_NUMBER);
+    f->hint = "cl only; blank = body_len-1";
+    f = push(c, RH_F_METHOD, "Method", RH_FLD_TEXT);
+    f->hint = "blank = POST (cl/te) or GET (crlf)";
+    f = push(c, RH_F_H2C, "Cleartext h2c", RH_FLD_TOGGLE); f->hint = "--h2c";
+    f = push(c, RH_F_INSECURE, "Skip TLS verify", RH_FLD_TOGGLE);
+    f = push(c, RH_F_TIMING, "Timing", RH_FLD_TOGGLE);
+    f = push(c, RH_F_TIMEOUT, "Timeout (ms)", RH_FLD_NUMBER); set_text(f, "0");
+    f = push(c, RH_F_PROXY, "Proxy", RH_FLD_TEXT);
+}
+
 void rh_tui_config_init(rh_tui_config *cfg, rh_tui_mode_id mode)
 {
     memset(cfg, 0, sizeof(*cfg));
@@ -158,6 +208,8 @@ void rh_tui_config_init(rh_tui_config *cfg, rh_tui_mode_id mode)
     case RH_MODE_SMUGGLE: init_smuggle(cfg); break;
     case RH_MODE_FUZZ:    init_fuzz(cfg);    break;
     case RH_MODE_SCAN:    init_scan(cfg);    break;
+    case RH_MODE_H2:        init_h2(cfg);        break;
+    case RH_MODE_H2SMUGGLE: init_h2smuggle(cfg); break;
     default: break;
     }
 }

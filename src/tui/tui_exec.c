@@ -9,8 +9,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <unistd.h>
+
 #include "rawhttp_/client.h"
 #include "rawhttp_/fuzz.h"
+#include "rawhttp_/h2.h"
 #include "rawhttp_/raw.h"
 #include "rawhttp_/request.h"
 #include "rawhttp_/response.h"
@@ -526,6 +529,183 @@ static void run_scan(rh_tui_result *r, const rh_tui_config *c)
     free(urls);
 }
 
+/* ---- HTTP/2 client + downgrade smuggling ---- */
+
+/* Appends "  name: value\n" with control bytes shown as \xNN (so an injected
+ * CR/LF is visible in the request pane, not acting on the terminal). */
+static void h2_field_into(rh_buf *b, const char *name, size_t nl, const char *val, size_t vl)
+{
+    rh_buf_append(b, "  ", 2);
+    for (size_t i = 0; i < nl; i++)
+    {
+        unsigned char ch = (unsigned char)name[i];
+        if (ch < 0x20 || ch == 0x7f) buf_printf(b, "\\x%02x", ch);
+        else rh_buf_append(b, &name[i], 1);
+    }
+    rh_buf_append(b, ": ", 2);
+    for (size_t i = 0; i < vl; i++)
+    {
+        unsigned char ch = (unsigned char)val[i];
+        if (ch < 0x20 || ch == 0x7f) buf_printf(b, "\\x%02x", ch);
+        else rh_buf_append(b, &val[i], 1);
+    }
+    rh_buf_append(b, "\n", 1);
+}
+
+/* Connects + (for TLS) negotiates ALPN h2. On ALPN mismatch, notes it into
+ * `warn` but proceeds. Returns RH_OK with *t ready, or an error. */
+static rh_err h2_connect(const char *host, uint16_t port, int h2c, int insecure,
+                         rh_transport *t, char *warn, size_t warncap)
+{
+    int fd = -1;
+    rh_err e = rh_tcp_connect(host, port, &fd);
+    if (e != RH_OK) return e;
+
+    if (h2c)
+    {
+        e = rh_transport_tcp_init(t, fd);
+        if (e != RH_OK) { close(fd); return e; }
+        return RH_OK;
+    }
+
+    char neg[16] = {0};
+    e = rh_transport_tls_init_ex(t, fd, host, insecure, "h2", neg, sizeof(neg));
+    if (e != RH_OK) { close(fd); return e; }
+    if (strcmp(neg, "h2") != 0 && warn && warncap)
+        snprintf(warn, warncap, " (ALPN got '%s', not h2)", neg[0] ? neg : "nothing");
+    return RH_OK;
+}
+
+static void run_h2(rh_tui_result *r, const rh_tui_config *c, int is_smuggle)
+{
+    r->layout = RH_LAYOUT_SPLIT;
+
+    const char *target = cfg_str(c, RH_F_TARGET);
+    char *host = NULL; uint16_t port = 0;
+    if (rh_raw_parse_target(target, &host, &port) != RH_OK) { fail(r, "invalid target host:port"); return; }
+
+    int h2c      = cfg_toggle(c, RH_F_H2C);
+    int insecure = cfg_toggle(c, RH_F_INSECURE);
+    const char *smhost = cfg_str(c, RH_F_SMUGHOST);
+    const char *authority = (smhost && *smhost) ? smhost : host;
+    const char *scheme = h2c ? "http" : "https";
+    const char *path_in = cfg_str(c, RH_F_PATH);
+    const char *path = (path_in && *path_in) ? path_in : "/";
+    const char *method_in = cfg_str(c, RH_F_METHOD);
+
+    /* smuggle preset fields + body (if any) */
+    rh_h2_smuggle sm;
+    int have_sm = 0;
+    const void *body = NULL; size_t body_len = 0;
+    const char *method = (method_in && *method_in) ? method_in : NULL;
+
+    if (is_smuggle)
+    {
+        rh_h2_smuggle_technique tech;
+        if (rh_h2_smuggle_parse(cfg_choice(c, RH_F_H2TECH), &tech) != RH_OK)
+        { free(host); fail(r, "unknown H2 technique"); return; }
+        if (rh_h2_smuggle_build(tech, cfg_str(c, RH_F_SMUGGLED), cfg_long(c, RH_F_CL1, -1), &sm) != RH_OK)
+        { free(host); fail(r, "failed to build H2 smuggle payload"); return; }
+        have_sm = 1;
+        if (sm.have_body) { body = sm.body.data; body_len = sm.body.len; }
+        if (!method) method = (tech == RH_H2_CRLF) ? "GET" : "POST";
+    }
+    else
+    {
+        const char *b = cfg_str(c, RH_F_BODY);
+        if (b && *b) { body = b; body_len = strlen(b); }
+    }
+    if (!method) method = (body_len > 0) ? "POST" : "GET";
+
+    /* user headers (H2 client mode has a Headers field; split on " | ", first ':') */
+    rh_h2_field user[64]; size_t uc = 0;
+    char hbuf[RH_TUI_VAL_MAX];
+    snprintf(hbuf, sizeof(hbuf), "%s", cfg_str(c, RH_F_HEADERS));
+    char *p = hbuf;
+    while (*p && uc < 64)
+    {
+        char *sep = strstr(p, " | ");
+        char *tok = p;
+        if (sep) { *sep = '\0'; p = sep + 3; } else p += strlen(p);
+        while (*tok == ' ') tok++;
+        if (!*tok) continue;
+        char *colon = strchr(tok, ':');
+        if (!colon) continue;
+        *colon = '\0';
+        char *val = colon + 1;
+        while (*val == ' ' || *val == '\t') val++;
+        user[uc].name = tok; user[uc].name_len = strlen(tok);
+        user[uc].value = val; user[uc].value_len = strlen(val);
+        uc++;
+    }
+
+    /* assemble field list: smuggle preset first, then user headers */
+    size_t fc = (have_sm ? sm.field_count : 0) + uc;
+    rh_h2_field *fields = fc ? calloc(fc, sizeof(*fields)) : NULL;
+    if (fc && !fields) { if (have_sm) rh_h2_smuggle_free(&sm); free(host); fail(r, "out of memory"); return; }
+    size_t k = 0;
+    if (have_sm) for (size_t j = 0; j < sm.field_count; j++) fields[k++] = sm.fields[j];
+    for (size_t j = 0; j < uc; j++) fields[k++] = user[j];
+
+    /* request pane: the decoded intent we are about to HPACK-encode */
+    buf_printf(&r->request, "--- HTTP/2 %s %s -> %s:%u%s ---\n", method, path, host, port,
+               h2c ? " (h2c)" : " (TLS)");
+    h2_field_into(&r->request, ":method", 7, method, strlen(method));
+    h2_field_into(&r->request, ":scheme", 7, scheme, strlen(scheme));
+    h2_field_into(&r->request, ":authority", 10, authority, strlen(authority));
+    h2_field_into(&r->request, ":path", 5, path, strlen(path));
+    for (size_t j = 0; j < fc; j++)
+        h2_field_into(&r->request, fields[j].name, fields[j].name_len,
+                      fields[j].value ? fields[j].value : "", fields[j].value_len);
+    if (body_len) buf_printf(&r->request, "  [DATA body: %zu bytes]\n", body_len);
+
+    rh_h2_request req = {
+        .method = method, .scheme = scheme, .authority = authority, .path = path,
+        .headers = fields, .header_count = fc,
+        .body = (const unsigned char *)body, .body_len = body_len,
+    };
+
+    char warn[64] = {0};
+    rh_transport t;
+    rh_err e = h2_connect(host, port, h2c, insecure, &t, warn, sizeof(warn));
+    if (e != RH_OK)
+    {
+        free(fields);
+        if (have_sm) rh_h2_smuggle_free(&sm);
+        free(host);
+        fail(r, rh_strerror(e));
+        return;
+    }
+
+    rh_h2_response resp;
+    e = rh_h2_send(&t, &req, &resp);
+    t.close(&t);
+    free(fields);
+    if (have_sm) rh_h2_smuggle_free(&sm);
+    free(host);
+
+    if (e != RH_OK) { fail(r, rh_strerror(e)); return; }
+
+    if (resp.frame_log.len)
+    {
+        buf_printf(&r->response, "--- frames ---\n");
+        rh_buf_append(&r->response, resp.frame_log.data, resp.frame_log.len);
+        buf_printf(&r->response, "--- response ---\n");
+    }
+    if (resp.status >= 0) buf_printf(&r->response, ":status %d\n", resp.status);
+    if (resp.headers_text.len) rh_buf_append(&r->response, resp.headers_text.data, resp.headers_text.len);
+    if (resp.body.len)
+    {
+        rh_buf_append(&r->response, "\n", 1);
+        rh_buf_append(&r->response, resp.body.data, resp.body.len);
+    }
+
+    snprintf(r->status, sizeof(r->status), "status %d  |  %zu body bytes%s%s%s",
+             resp.status, resp.body.len,
+             resp.got_goaway ? "  |  GOAWAY" : "", resp.got_rst ? "  |  RST_STREAM" : "", warn);
+    rh_h2_response_free(&resp);
+}
+
 /* ---- worker thread ---- */
 
 typedef struct
@@ -558,6 +738,8 @@ static void *worker_main(void *arg_)
         case RH_MODE_SMUGGLE: run_raw_or_smuggle(r, &arg->cfg, 1); break;
         case RH_MODE_FUZZ:    run_fuzz(r, &arg->cfg); break;
         case RH_MODE_SCAN:    run_scan(r, &arg->cfg); break;
+        case RH_MODE_H2:        run_h2(r, &arg->cfg, 0); break;
+        case RH_MODE_H2SMUGGLE: run_h2(r, &arg->cfg, 1); break;
         default: fail(r, "unknown mode"); break;
         }
     }

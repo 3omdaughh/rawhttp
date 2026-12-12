@@ -390,13 +390,17 @@ exit, including on `Ctrl+C`.
 
 ### Flow
 
-1. **Main menu** — choose an operating mode (Normal, Raw, Smuggle, Fuzz, Scan).
+1. **Main menu** — choose an operating mode (Normal, Raw, Smuggle, Fuzz, Scan,
+   HTTP/2 Client, HTTP/2 Smuggling).
 2. **Configuration** — a form exposing only the options that mode supports,
    pre-filled with the same defaults as the CLI. Required fields are validated
    before execution.
-3. **Results** — Normal/Raw/Smuggle show two scrollable windows
+3. **Results** — Normal/Raw/Smuggle/HTTP-2 show two scrollable windows
    (**REQUEST** | **RESPONSE**); Fuzz/Scan show a single scrollable results
-   log. Press `Esc` to return to the configuration form and run again.
+   log. Press `Esc` to return to the configuration form and run again. The H2
+   modes show the decoded request intent on the left and the frame trace plus
+   decoded `:status`/headers/body on the right (edit-and-resend is Normal-only,
+   since it replays HTTP/1.1 bytes).
 
 ### Edit & resend the request (Repeater)
 

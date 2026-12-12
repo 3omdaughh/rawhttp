@@ -20,6 +20,8 @@ typedef enum
     RH_MODE_SMUGGLE,
     RH_MODE_FUZZ,
     RH_MODE_SCAN,
+    RH_MODE_H2,
+    RH_MODE_H2SMUGGLE,
     RH_MODE_COUNT,
 } rh_tui_mode_id;
 
@@ -33,6 +35,7 @@ typedef enum
     RH_F_TEOBFS, RH_F_PROBE,
     RH_F_FUZZFILE, RH_F_MARKER,
     RH_F_SCANFILE, RH_F_CONC,
+    RH_F_H2C, RH_F_H2TECH,
 } rh_tui_field_id;
 
 typedef enum

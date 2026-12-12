@@ -109,6 +109,21 @@ static void test_config_modes(void)
     assert(rh_tui_field_choice_count(tech) == 4);     /* cl.te te.cl cl.cl te.te */
     const rh_tui_field *path = rh_tui_config_find_c(&c, RH_F_PATH);
     assert(path && strcmp(path->value, "/") == 0);    /* CLI default preserved */
+
+    /* H2 client: a cleartext-h2c toggle and a default path */
+    rh_tui_config_init(&c, RH_MODE_H2);
+    const rh_tui_field *h2c = rh_tui_config_find_c(&c, RH_F_H2C);
+    assert(h2c && h2c->kind == RH_FLD_TOGGLE);
+    const rh_tui_field *h2path = rh_tui_config_find_c(&c, RH_F_PATH);
+    assert(h2path && strcmp(h2path->value, "/") == 0);
+
+    /* H2 smuggle: a 3-choice technique (cl|te|crlf) and a default smuggled payload */
+    rh_tui_config_init(&c, RH_MODE_H2SMUGGLE);
+    const rh_tui_field *h2tech = rh_tui_config_find_c(&c, RH_F_H2TECH);
+    assert(h2tech && h2tech->kind == RH_FLD_CHOICE);
+    assert(rh_tui_field_choice_count(h2tech) == 3);
+    const rh_tui_field *sm = rh_tui_config_find_c(&c, RH_F_SMUGGLED);
+    assert(sm && sm->required && strcmp(sm->value, "SMUGGLED") == 0);
     printf("test_config_modes passed\n");
 }
 
