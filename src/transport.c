@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -202,9 +203,43 @@ static int tls_get_fd(rh_transport *t)
     return ctx ? ctx->fd : -1;
 }
 
+/*
+ * Builds an ALPN wire list (sequence of 1-byte-length-prefixed protocol names)
+ * from a comma-separated string into `out` (cap bytes). Returns the number of
+ * bytes written, or 0 if nothing usable was produced.
+ */
+static size_t build_alpn_wire(const char *csv, unsigned char *out, size_t cap)
+{
+    size_t w = 0;
+    const char *p = csv;
+    while (p && *p)
+    {
+        const char *comma = strchr(p, ',');
+        size_t seg = comma ? (size_t)(comma - p) : strlen(p);
+        if (seg > 0 && seg <= 255 && w + 1 + seg <= cap)
+        {
+            out[w++] = (unsigned char)seg;
+            memcpy(out + w, p, seg);
+            w += seg;
+        }
+        if (!comma) break;
+        p = comma + 1;
+    }
+    return w;
+}
+
 rh_err rh_transport_tls_init(rh_transport *t, int fd, const char *hostname, int insecure)
 {
+    return rh_transport_tls_init_ex(t, fd, hostname, insecure, NULL, NULL, 0);
+}
+
+rh_err rh_transport_tls_init_ex(rh_transport *t, int fd, const char *hostname,
+                                int insecure, const char *alpn_csv,
+                                char *neg_out, size_t neg_cap)
+{
     if (!t || fd < 0 || !hostname) return RH_ERR_INVAL;
+
+    if (neg_out && neg_cap) neg_out[0] = '\0';
 
     rh_tls_ctx *ctx = calloc(1, sizeof(*ctx));
     if (!ctx) return RH_ERR_MEM;
@@ -247,7 +282,19 @@ rh_err rh_transport_tls_init(rh_transport *t, int fd, const char *hostname, int 
     }
 
     SSL_set_tlsext_host_name(ctx->ssl, hostname); // SNI
-    
+
+    if (alpn_csv && *alpn_csv)
+    {
+        unsigned char wire[256];
+        size_t wlen = build_alpn_wire(alpn_csv, wire, sizeof(wire));
+        /* returns 0 on success, nonzero on failure (OpenSSL's inverted convention) */
+        if (wlen == 0 || SSL_set_alpn_protos(ctx->ssl, wire, (unsigned)wlen) != 0)
+        {
+            LOG_DEBUG("[!] SSL_set_alpn_protos failed");
+            goto fail;
+        }
+    }
+
     if (!insecure && !X509_VERIFY_PARAM_set1_host(SSL_get0_param(ctx->ssl), hostname, 0))
     {
        /*
@@ -280,6 +327,16 @@ rh_err rh_transport_tls_init(rh_transport *t, int fd, const char *hostname, int 
             LOG_DEBUG("[!] certificate verification failed: %s", X509_verify_cert_error_string(vr));
             goto fail;
         }
+    }
+
+    if (neg_out && neg_cap)
+    {
+        const unsigned char *proto = NULL;
+        unsigned proto_len = 0;
+        SSL_get0_alpn_selected(ctx->ssl, &proto, &proto_len);
+        size_t n = proto_len < neg_cap - 1 ? proto_len : neg_cap - 1;
+        if (proto && n) memcpy(neg_out, proto, n);
+        neg_out[n] = '\0';
     }
 
     t->ctx                      = ctx;

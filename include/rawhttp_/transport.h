@@ -65,6 +65,23 @@ rh_err rh_transport_tcp_init(rh_transport *t, int fd);
 rh_err rh_transport_tls_init(rh_transport *t, int fd, const char *hostname, int insecure);
 
 /*
+ * Same as rh_transport_tls_init but offers an ALPN protocol list during the
+ * handshake and reports what the server selected.
+ *
+ * `alpn_csv` is a comma-separated protocol list, e.g. "h2" or "h2,http/1.1",
+ * or NULL/"" to offer none (identical to rh_transport_tls_init). On success,
+ * if `neg_out`/`neg_cap` is given (neg_cap > 0), the negotiated protocol is
+ * written there NUL-terminated - an empty string if the server selected none.
+ *
+ * Note: a handshake can succeed even when the server picks nothing from our
+ * ALPN list (ALPN is advisory at the TLS layer). Callers that REQUIRE "h2"
+ * must check neg_out themselves and fail if it doesn't match.
+ */
+rh_err rh_transport_tls_init_ex(rh_transport *t, int fd, const char *hostname,
+                                int insecure, const char *alpn_csv,
+                                char *neg_out, size_t neg_cap);
+
+/*
  * Milliseconds elapsed from *a to *b (both CLOCK_MONOTONIC timestamps), as a double for
  * sub-millisecond precision in reporting.
  * */

@@ -12,10 +12,10 @@ decisions behind the parts that aren't obvious.
    CLI  (main.c)       │ arg parse · mode dispatch · renderers ·  │
                        │ startup banner                           │
                        └───────────────┬─────────────────────────┘
-             ┌─────────────┬───────────┼───────────┬──────────────┐
-   modes     │ client.c    │ raw.c     │ smuggle.c │ fuzz.c  scan.c│
-             │ (normal)    │ (raw/seq) │ (payloads)│ (corpus)(pool)│
-             └──────┬──────┴─────┬─────┴─────┬─────┴───────┬───────┘
+           ┌───────────┬─────────┬─────────┼─────────┬────────┬────────┐
+   modes   │ client.c  │ raw.c   │ smuggle.c│ fuzz.c │ scan.c │ h2.c   │
+           │ (normal)  │(raw/seq)│(payloads)│(corpus)│ (pool) │ (HTTP/2)│
+           └─────┬─────┴────┬────┴────┬─────┴───┬────┴───┬────┴───┬────┘
                     │            │           │             │
    protocol   ┌─────▼────────────▼───────────▼─────────────▼─────┐
               │ request.c  response.c  chunked.c   output.c       │
@@ -195,6 +195,13 @@ bytes, and the banner is additionally gated on `isatty(stderr)`.
   an `_init`; nothing above `transport.c` changes.
 - **New smuggling technique**: add a `build_*` in `smuggle.c` and a case in
   `rh_smuggle_build` / `rh_smuggle_parse_technique`.
+- **New H2 downgrade preset**: add an `RH_H2_*` enum value + a branch in
+  `rh_h2_smuggle_build` (`h2.c`) and `rh_h2_smuggle_parse`. `h2.c` is a
+  self-contained, deliberately non-validating HTTP/2 stack (preface + SETTINGS +
+  HPACK + HEADERS/DATA on stream 1); its HPACK decoder (static + dynamic table +
+  RFC 7541 Appendix B Huffman, tables generated into `src/h2_tables.inc`) is
+  what renders responses. It layers on the same `rh_transport`, using the ALPN
+  support added to `rh_transport_tls_init_ex` to negotiate `h2`.
 - **New output format**: add a renderer in `main.c` and a `--output` value.
 - **New TUI field**: add a field id + `push()` in `tui_config.c` and read it by
   id in `tui_exec.c`; no change to the key machine or renderer needed.

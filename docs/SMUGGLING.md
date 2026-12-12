@@ -260,9 +260,60 @@ tool blind.
 
 ---
 
+## HTTP/2 downgrade desync
+
+The four techniques above are HTTP/1.1-on-HTTP/1.1. HTTP/2 closes the classic
+hole: every message is carried in length-prefixed frames, so there is no
+`Content-Length` vs `Transfer-Encoding` ambiguity to exploit *within* an H2
+connection. The ambiguity comes back the moment an HTTP/2 front-end **downgrades**
+to HTTP/1.1 to talk to a back-end — it serializes your H2 request into HTTP/1.1
+text, and any length/framing metadata it copies across can contradict the bytes
+it actually forwards.
+
+rawhttp reaches this seam with `--h2smuggle` (and the lower-level `--h2`
+client). It sends a deliberately non-conforming H2 request: HPACK with literal,
+never-Huffman names so **any** bytes survive into the header block.
+
+| Technique | What rawhttp sends over H2 | What the downgraded HTTP/1.1 looks like | Why it desyncs |
+|-----------|----------------------------|------------------------------------------|----------------|
+| **H2.CL** | a DATA body of N bytes **plus** `content-length: N-1` | `Content-Length: N-1` then N body bytes | Back-end reads only `N-1` bytes; the last byte(s) begin the next request. |
+| **H2.TE** | `transfer-encoding: chunked` and a chunked-shaped body | `Transfer-Encoding: chunked` + chunks | H2 forbids `transfer-encoding`; a front-end that forwards it instead of stripping it makes the back-end chunk-decode, while the front-end used H2 framing. |
+| **H2.CRLF** | a header whose **value** contains `\r\n<smuggled>` | the value splits across the line → an extra header/request line | H2 values are binary and may hold CR/LF; a front-end that writes `name: value\r\n` naively injects your bytes as structure. |
+
+A conforming H2 stack refuses all three (it lowercases names, rejects
+`transfer-encoding`, rejects CR/LF in values). That refusal is the point of
+rolling our own: the front-ends worth testing are precisely the ones that are
+*more* permissive than the spec on the client side and naive on the downgrade
+side.
+
+**Confirming.** There is no same-connection `--probe` here (a second H2 request
+is just another multiplexed stream, not a reused HTTP/1.1 socket). Confirmation
+is behavioral — read the per-frame trace on stderr and the back-end's answer:
+
+- a `400`/`421`/`502` where a clean request would succeed,
+- a `RST_STREAM` or `GOAWAY` (the front-end choked re-serializing),
+- or a **hang** — the back-end is still waiting for body bytes that the framing
+  promised but never arrived. Pair with `--timeout` and `--timing`; a stalled
+  TTFB is the classic tell.
+
+```sh
+rawhttp --h2smuggle cl --target victim.lab:443 --path / --timeout 5000 --timing \
+        --smuggled $'GET /admin HTTP/1.1\r\nX-Ignore: x'
+```
+
+See [docs/USAGE.md §6](USAGE.md#6-http2-client--downgrade-smuggling) for the
+full flag set.
+
+---
+
 ## References
 
 - PortSwigger — [HTTP request smuggling](https://portswigger.net/web-security/request-smuggling)
   (theory + labs).
+- PortSwigger — [HTTP/2 request smuggling](https://portswigger.net/web-security/request-smuggling/advanced)
+  (H2.CL / H2.TE / CRLF-injection downgrade attacks).
 - RFC 7230 §3.3.3 — message body length precedence and the ambiguity rules
   this all hinges on.
+- RFC 9113 §8.2.1 — HTTP/2 request malformation / what a conforming stack must
+  reject (and these front-ends do not).
+- RFC 7541 — HPACK (header compression / Huffman), implemented in `src/h2.c`.
