@@ -220,6 +220,13 @@ static void run_normal(rh_tui_result *r, const rh_tui_config *c)
         rh_buf_free(&reqbytes);
     }
 
+    /* capture the connection for Repeater-style edit+resend of the request pane */
+    r->can_resend = 1;
+    snprintf(r->resend_host, sizeof(r->resend_host), "%s", url.host);
+    r->resend_port = url.port;
+    r->resend_tls = (url.scheme && strcmp(url.scheme, "https") == 0);
+    r->resend_insecure = insecure;
+
     rh_response resp;
     rh_timing timing;
     rh_err e = rh_client_request(&url, method, hdrs, hc, body, body_len, insecure, &resp, &timing);
@@ -575,6 +582,7 @@ int rh_tui_exec_start(rh_tui_result *r, const rh_tui_config *cfg, pthread_t *out
     r->request.len = 0;
     r->response.len = 0;
     r->status[0] = '\0';
+    r->can_resend = 0;      /* each run re-declares whether its pane is editable */
     pthread_mutex_unlock(&r->lock);
 
     if (pthread_create(out_thread, NULL, worker_main, arg) != 0)
@@ -588,4 +596,83 @@ int rh_tui_exec_start(rh_tui_result *r, const rh_tui_config *cfg, pthread_t *out
 void rh_tui_exec_join(pthread_t thread)
 {
     pthread_join(thread, NULL);
+}
+
+/* ---- Repeater-style resend of edited request bytes ---- */
+
+typedef struct
+{
+    rh_tui_result *r;
+    char *bytes;
+    size_t len;
+} rh_resend_arg;
+
+static void *resend_main(void *arg_)
+{
+    rh_resend_arg *arg = arg_;
+    rh_tui_result *r = arg->r;
+
+    pthread_mutex_lock(&r->lock);
+    snprintf(r->status, sizeof(r->status), "resending edited request...");
+
+    rh_buf payload;
+    rh_buf_init(&payload, 0);
+    rh_buf_append(&payload, arg->bytes, arg->len);
+
+    rh_buf response;
+    rh_timing timing;
+    rh_err e = rh_raw_send_and_dump(r->resend_host, r->resend_port, r->resend_tls,
+                                    r->resend_insecure, &payload, &response, &timing);
+    rh_buf_free(&payload);
+
+    r->response.len = 0;
+    if (e != RH_OK)
+    {
+        r->rc = 1;
+        snprintf(r->status, sizeof(r->status), "resend failed: %s", rh_strerror(e));
+    }
+    else
+    {
+        rh_buf_append(&r->response, response.data, response.len);
+        if (timing.ttfb_ms < 0.0)
+            snprintf(r->status, sizeof(r->status), "resent: %zu bytes received", response.len);
+        else
+            snprintf(r->status, sizeof(r->status),
+                     "resent: %zu bytes received  |  TTFB %.1fms total %.1fms",
+                     response.len, timing.ttfb_ms, timing.total_ms);
+        rh_buf_free(&response);
+    }
+    r->done = 1;
+    pthread_mutex_unlock(&r->lock);
+
+    free(arg->bytes);
+    free(arg);
+    return NULL;
+}
+
+int rh_tui_exec_resend(rh_tui_result *r, const void *bytes, size_t len, pthread_t *out_thread)
+{
+    if (!r->can_resend) return -1;
+    rh_resend_arg *arg = malloc(sizeof(*arg));
+    if (!arg) return -1;
+    arg->r = r;
+    arg->len = len;
+    arg->bytes = malloc(len ? len : 1);
+    if (!arg->bytes) { free(arg); return -1; }
+    if (len) memcpy(arg->bytes, bytes, len);
+
+    pthread_mutex_lock(&r->lock);
+    r->done = 0;
+    r->rc = 0;
+    r->response.len = 0;
+    snprintf(r->status, sizeof(r->status), "resending edited request...");
+    pthread_mutex_unlock(&r->lock);
+
+    if (pthread_create(out_thread, NULL, resend_main, arg) != 0)
+    {
+        free(arg->bytes);
+        free(arg);
+        return -1;
+    }
+    return 0;
 }

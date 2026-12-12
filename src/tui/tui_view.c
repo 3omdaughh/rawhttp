@@ -198,8 +198,9 @@ void rh_view_draw_results(rh_tui_app *a)
         int rw = a->cols - lw;
         rh_view_frame(body_top, 0, body_h, lw);
         rh_view_frame(body_top, lw, body_h, rw);
-        frame_title(body_top, 0, lw, "REQUEST", a->focus_pane == 0);
-        frame_title(body_top, lw, rw, "RESPONSE", a->focus_pane == 1);
+        frame_title(body_top, 0, lw, a->editing ? "REQUEST [edit]" : "REQUEST",
+                    a->focus_pane == 0 || a->editing);
+        frame_title(body_top, lw, rw, "RESPONSE", a->focus_pane == 1 && !a->editing);
 
         int inner_h = body_h - 2;
         a->pane_h = inner_h;
@@ -207,6 +208,25 @@ void rh_view_draw_results(rh_tui_app *a)
                   a->scroll[0], a->hscroll[0]);
         draw_pane(body_top + 1, lw + 1, inner_h, rw - 2, &a->result.response, &a->idx[1],
                   a->scroll[1], a->hscroll[1]);
+
+        /* editing cursor on the REQUEST pane */
+        if (a->editing)
+        {
+            rh_lineidx_rebuild(&a->idx[0], &a->result.request);
+            const rh_buf *rb = &a->result.request;
+            size_t pos = a->ecur <= rb->len ? a->ecur : rb->len;
+            /* line + column of the cursor */
+            size_t ls = pos;
+            while (ls > 0 && rb->data[ls - 1] != '\n') ls--;
+            int col = (int)(pos - ls);
+            int line = 0;
+            for (size_t i = 0; i < a->idx[0].count; i++)
+                if (a->idx[0].off[i] == ls) { line = (int)i; break; }
+            int cy = body_top + 1 + (line - a->scroll[0]);
+            int cx = 1 + (col - a->hscroll[0]);
+            if (cy >= body_top + 1 && cy < body_top + 1 + inner_h && cx >= 1 && cx < lw - 1)
+                mvchgat(cy, cx, 1, A_REVERSE, 0, NULL);
+        }
         pane_footer(a, body_top + body_h - 1, 0, lw, 0, &a->idx[0]);
         pane_footer(a, body_top + body_h - 1, lw, rw, 1, &a->idx[1]);
     }
@@ -229,6 +249,14 @@ void rh_view_draw_results(rh_tui_app *a)
     if (status[0]) mvprintw(a->rows - 2, 2, " %.*s ", a->cols - 6, status);
     pthread_mutex_unlock(&a->result.lock);
 
-    mvprintw(a->rows - 1, 1,
-             "Ctrl+w w Switch | +/- Resize | j/k Scroll | gg/G Top/End | h/l Pan | Esc Back | ? Help | q Quit");
+    if (a->editing)
+    {
+        const char *m = (a->keymode == RH_TUI_MODE_INSERT) ? "-- INSERT --" : "NAV";
+        mvprintw(a->rows - 1, 1,
+                 "%s | i/a Insert  Esc %s  h/j/k/l Move  0/$ gg/G  x Del  Enter RESEND",
+                 m, a->keymode == RH_TUI_MODE_INSERT ? "NAV" : "Exit edit");
+    }
+    else
+        mvprintw(a->rows - 1, 1,
+                 "Ctrl+w w Switch | +/- Resize | i Edit req | j/k Scroll | gg/G | h/l Pan | Esc Back | ? Help | q Quit");
 }

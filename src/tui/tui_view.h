@@ -48,6 +48,12 @@ typedef struct
     int hscroll[2];
     int pane_h;                     /* visible content rows of the active pane (set by renderer) */
     rh_lineidx idx[2];
+
+    /* REQUEST-window editor (Repeater): live editing of the request bytes on
+     * the results screen, resent verbatim without leaving to config. */
+    int editing;                    /* editor active on the REQUEST pane */
+    size_t ecur;                    /* cursor as a byte offset into result.request */
+    int ed_g_pending;               /* saw a lone 'g' (for gg) in editor NAV */
 } rh_tui_app;
 
 /* Draw a box frame using ACS line chars (shared with the menu/help screens). */

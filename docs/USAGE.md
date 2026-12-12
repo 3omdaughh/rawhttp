@@ -324,6 +324,23 @@ exit, including on `Ctrl+C`.
    (**REQUEST** | **RESPONSE**); Fuzz/Scan show a single scrollable results
    log. Press `Esc` to return to the configuration form and run again.
 
+### Edit & resend the request (Repeater)
+
+In **Normal** mode, after a request runs you can edit it in place and resend
+without leaving the results screen — a lightweight Repeater:
+
+- Focus the **REQUEST** window and press `i` to start editing its raw bytes.
+- Vim-style editing: `i`/`a` insert/append, `Esc` returns to NAV, `h`/`j`/`k`/`l`
+  move, `0`/`$` line start/end, `gg`/`G` top/bottom, `x` deletes a byte.
+- In NAV, press `Enter` to **resend the edited bytes verbatim** to the same
+  host/port/TLS; the RESPONSE window and status refresh in place.
+- Edits change only the bytes you resend — exactly what you typed goes on the
+  wire, nothing is re-normalized.
+
+Editing applies to the request/response (Normal) layout only; Raw/Smuggle show
+a hex dump of the payload and Fuzz/Scan show a results log, so their panes are
+not byte-editable.
+
 ### Key map
 
 A simple two-mode (Vim-like) model: **NAV** for navigation, **INSERT** for

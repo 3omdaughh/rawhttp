@@ -5,6 +5,7 @@
 #include <ncurses.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -152,6 +153,11 @@ static void draw_help(rh_tui_app *a)
         "                  (press Ctrl+w, release, then w - not a chord)",
         "  Ctrl+w alone    does nothing until the next key",
         "  + / -           grow / shrink the focused window",
+        "",
+        "Request editor (results screen, normal mode):",
+        "  i               edit the REQUEST window in place (Vim-style)",
+        "  h/j/k/l 0 $ gg G move   x delete   a append   Esc leave to NAV",
+        "  Enter (NAV)     resend the edited request bytes verbatim",
         NULL,
     };
     int y = 3;
@@ -321,6 +327,165 @@ static int handle_config(rh_tui_app *a, rh_tui_action act, int ch)
     return 0;
 }
 
+/* ---- REQUEST-window editor (Repeater) ----
+ *
+ * A compact modal editor over result.request (raw bytes). Vim-flavoured:
+ * INSERT types/deletes; NAV (Esc) moves with h/j/k/l, 0/$, gg/G, deletes with
+ * x, enters INSERT with i/a; Enter (NAV) resends the edited bytes verbatim;
+ * Esc (NAV) leaves the editor. Driven by raw key codes so it never collides
+ * with the global navigation machine. Safe to touch the buffer directly: the
+ * editor only runs when no worker is active. */
+
+static void rbuf_insert(rh_buf *b, size_t pos, int ch)
+{
+    if (pos > b->len) pos = b->len;
+    if (b->len + 1 > b->cap)
+    {
+        size_t nc = b->cap ? b->cap * 2 : 64;
+        char *nd = realloc(b->data, nc);
+        if (!nd) return;
+        b->data = nd;
+        b->cap = nc;
+    }
+    memmove(b->data + pos + 1, b->data + pos, b->len - pos);
+    b->data[pos] = (char)ch;
+    b->len++;
+}
+
+static void rbuf_delete(rh_buf *b, size_t pos)
+{
+    if (pos >= b->len) return;
+    memmove(b->data + pos, b->data + pos + 1, b->len - pos - 1);
+    b->len--;
+}
+
+/* line start offset at or before `pos` */
+static size_t line_start(const rh_buf *b, size_t pos)
+{
+    while (pos > 0 && b->data[pos - 1] != '\n') pos--;
+    return pos;
+}
+static size_t line_end(const rh_buf *b, size_t pos)
+{
+    while (pos < b->len && b->data[pos] != '\n') pos++;
+    return pos;   /* index of the '\n' or b->len */
+}
+
+/* keep the cursor's line within the request pane viewport */
+static void editor_follow_cursor(rh_tui_app *a)
+{
+    rh_lineidx_rebuild(&a->idx[0], &a->result.request);
+    /* find the line containing ecur */
+    size_t ls = line_start(&a->result.request, a->ecur);
+    int line = 0;
+    for (size_t i = 0; i < a->idx[0].count; i++)
+        if (a->idx[0].off[i] == ls) { line = (int)i; break; }
+    int h = a->pane_h > 0 ? a->pane_h : 1;
+    if (line < a->scroll[0]) a->scroll[0] = line;
+    if (line >= a->scroll[0] + h) a->scroll[0] = line - h + 1;
+    if (a->scroll[0] < 0) a->scroll[0] = 0;
+}
+
+/* returns 1 to quit the app (never, here); edits a->result.request */
+static int handle_editor(rh_tui_app *a, int ch)
+{
+    rh_buf *b = &a->result.request;
+
+    if (a->keymode == RH_TUI_MODE_INSERT)
+    {
+        switch (ch)
+        {
+        case 27:                                   a->keymode = RH_TUI_MODE_NAV; break;
+        case KEY_BACKSPACE: case 127: case 8:
+            if (a->ecur > 0) { rbuf_delete(b, a->ecur - 1); a->ecur--; }
+            break;
+        case KEY_ENTER: case '\n': case '\r':
+            rbuf_insert(b, a->ecur, '\n'); a->ecur++;
+            break;
+        case KEY_LEFT:  if (a->ecur > 0) a->ecur--; break;
+        case KEY_RIGHT: if (a->ecur < b->len) a->ecur++; break;
+        case KEY_UP: case KEY_DOWN: break;         /* keep edits simple/linear */
+        case KEY_RESIZE: break;
+        default:
+            if (ch == '\t' || (ch >= 0x20 && ch < 0x7f) || (ch >= 0x80 && ch <= 0xff))
+            {
+                rbuf_insert(b, a->ecur, ch);
+                a->ecur++;
+            }
+            break;
+        }
+        editor_follow_cursor(a);
+        return 0;
+    }
+
+    /* NAV sub-mode */
+    if (a->ed_g_pending)
+    {
+        a->ed_g_pending = 0;
+        if (ch == 'g') { a->ecur = 0; editor_follow_cursor(a); return 0; }
+        /* else fall through to handle ch normally */
+    }
+
+    switch (ch)
+    {
+    case 27:                                       /* Esc: leave editor */
+        a->editing = 0;
+        a->keymode = RH_TUI_MODE_NAV;
+        break;
+    case 'i':                                      a->keymode = RH_TUI_MODE_INSERT; break;
+    case 'a':
+        if (a->ecur < b->len) a->ecur++;
+        a->keymode = RH_TUI_MODE_INSERT;
+        break;
+    case 'h': case KEY_LEFT:  if (a->ecur > 0) a->ecur--; break;
+    case 'l': case KEY_RIGHT: if (a->ecur < b->len) a->ecur++; break;
+    case 'j': case KEY_DOWN:
+    {
+        size_t col = a->ecur - line_start(b, a->ecur);
+        size_t nl = line_end(b, a->ecur);
+        if (nl < b->len)
+        {
+            size_t ns = nl + 1;
+            size_t ne = line_end(b, ns);
+            a->ecur = ns + col < ne ? ns + col : ne;
+        }
+        break;
+    }
+    case 'k': case KEY_UP:
+    {
+        size_t ls = line_start(b, a->ecur);
+        size_t col = a->ecur - ls;
+        if (ls > 0)
+        {
+            size_t ps = line_start(b, ls - 1);
+            size_t pe = ls - 1;
+            a->ecur = ps + col < pe ? ps + col : pe;
+        }
+        break;
+    }
+    case '0':                                      a->ecur = line_start(b, a->ecur); break;
+    case '$':                                      a->ecur = line_end(b, a->ecur); break;
+    case 'g':                                      a->ed_g_pending = 1; break;
+    case 'G':                                      a->ecur = b->len; break;
+    case 'x':                                      rbuf_delete(b, a->ecur); break;
+    case KEY_ENTER: case '\n': case '\r':          /* resend edited bytes */
+    {
+        if (rh_tui_exec_resend(&a->result, b->data, b->len, &a->worker) == 0)
+        {
+            a->worker_active = 1;
+            a->editing = 0;
+            a->keymode = RH_TUI_MODE_NAV;
+            a->scroll[1] = 0;
+        }
+        break;
+    }
+    case KEY_RESIZE: break;
+    default: break;
+    }
+    editor_follow_cursor(a);
+    return 0;
+}
+
 static int handle_results(rh_tui_app *a, rh_tui_action act)
 {
     int p = a->focus_pane;
@@ -348,6 +513,25 @@ static int handle_results(rh_tui_app *a, rh_tui_action act)
         a->split_pct += delta;
         if (a->split_pct < 20) a->split_pct = 20;
         if (a->split_pct > 80) a->split_pct = 80;
+        break;
+    }
+    case RH_ACT_ENTER_INSERT:
+    {
+        /* Edit the REQUEST window in place (Repeater). Only where the pane
+         * holds the literal request bytes (normal mode), only once the run is
+         * done, and only on the REQUEST pane. */
+        pthread_mutex_lock(&a->result.lock);
+        int ok = a->result.can_resend && a->result.done && !a->worker_active &&
+                 a->result.layout == RH_LAYOUT_SPLIT;
+        pthread_mutex_unlock(&a->result.lock);
+        if (ok)
+        {
+            a->focus_pane = 0;
+            a->editing = 1;
+            a->keymode = RH_TUI_MODE_INSERT;
+            a->ecur = 0;
+            a->ed_g_pending = 0;
+        }
         break;
     }
     case RH_ACT_HELP: a->prev_screen = RH_SCR_RESULTS; a->screen = RH_SCR_HELP; break;
@@ -438,6 +622,14 @@ int rh_tui_run(void)
 
         int ch = getch();
         if (ch == ERR) continue;         /* timeout tick: just redraw */
+
+        /* Request-window editor consumes raw keys directly, so Vim editing
+         * never collides with the global navigation machine. */
+        if (app.screen == RH_SCR_RESULTS && app.editing)
+        {
+            if (ch != KEY_RESIZE) quit = handle_editor(&app, ch);
+            continue;
+        }
 
         int key = map_key(ch);
         if (key == RH_TUI_K_RESIZE) continue;

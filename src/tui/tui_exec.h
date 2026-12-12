@@ -2,6 +2,8 @@
 #define RAWHTTP_TUI_EXEC_H
 
 #include <pthread.h>
+#include <stddef.h>
+#include <stdint.h>
 
 #include "rawhttp_/buf.h"
 #include "tui/tui_config.h"
@@ -34,6 +36,15 @@ typedef struct
 
     char status[256];     /* short status / error line (banner)            */
     char title[256];      /* results-screen title: "rawhttp | Mode | tgt" */
+
+    /* Connection used, captured so the REQUEST window can be edited and the
+     * edited bytes resent verbatim (Repeater-style) without a config trip.
+     * can_resend is set only for the request/response (SPLIT) modes. */
+    int      can_resend;
+    char     resend_host[256];
+    uint16_t resend_port;
+    int      resend_tls;
+    int      resend_insecure;
 } rh_tui_result;
 
 /* Zero/one-time init and teardown of the shared result object. */
@@ -48,5 +59,14 @@ void rh_tui_result_free(rh_tui_result *r);
  */
 int  rh_tui_exec_start(rh_tui_result *r, const rh_tui_config *cfg, pthread_t *out_thread);
 void rh_tui_exec_join(pthread_t thread);
+
+/*
+ * Resend arbitrary (user-edited) request bytes verbatim to the connection
+ * captured in *r (resend_host/port/tls/insecure), replacing the response
+ * buffer. The request buffer is left as-is (the edited bytes the caller is
+ * showing). A private copy of bytes[0..len) is taken. Requires r->can_resend.
+ * Returns 0 if the worker started, non-zero otherwise.
+ */
+int  rh_tui_exec_resend(rh_tui_result *r, const void *bytes, size_t len, pthread_t *out_thread);
 
 #endif /* RAWHTTP_TUI_EXEC_H */
