@@ -430,20 +430,48 @@ dropped. Up to 64 tabs can be open. Tabs are not saved when you quit.
 
 ### Edit & resend the request (Repeater)
 
-In **Normal** mode, after a request runs you can edit it in place and resend
-without leaving the results screen — a lightweight Repeater:
+In **Normal** and both **HTTP/2** modes, after a request runs you can edit it
+in place and resend without leaving the results screen — a lightweight
+Repeater:
 
 - Focus the **REQUEST** window and press `i` to start editing its raw bytes.
 - Vim-style editing: `i`/`a` insert/append, `Esc` returns to NAV, `h`/`j`/`k`/`l`
   move, `0`/`$` line start/end, `gg`/`G` top/bottom, `x` deletes a byte.
-- In NAV, press `Enter` to **resend the edited bytes verbatim** to the same
+- In NAV, press `Enter` to **resend the edited request** to the same
   host/port/TLS; the RESPONSE window and status refresh in place.
-- Edits change only the bytes you resend — exactly what you typed goes on the
-  wire, nothing is re-normalized.
+- For **HTTP/1.1** the bytes are resent verbatim — exactly what you typed goes
+  on the wire, nothing is re-normalized.
+- For **HTTP/2** the REQUEST pane is an editable text form: one `name: value`
+  per line (pseudo-headers keep their leading `:`), a blank line, then the body.
+  Header values are shown C-escaped (`\r` `\n` `\t` `\xNN`) so an injected
+  CR/LF stays on one line and is sent exactly; the body after the blank line is
+  verbatim. On `Enter` it is re-encoded (HPACK) and sent on a fresh stream.
 
-Editing applies to the request/response (Normal) layout only; Raw/Smuggle show
-a hex dump of the payload and Fuzz/Scan show a results log, so their panes are
-not byte-editable.
+Editing applies to the request/response layout (Normal and HTTP/2) only; Raw
+and Smuggle show a hex dump of the payload and Fuzz/Scan show a results log, so
+their panes are not edited here — Smuggle has its own composer instead (below).
+
+### Smuggled-payload composer (Smuggle & HTTP/2 Smuggling)
+
+In the Smuggle and HTTP/2 Smuggling config forms the **Smuggled payload** field
+opens a full-screen composer (press `Enter` on it). Instead of a single line of
+bytes you get a multi-line editor for the smuggled request, so you can see and
+write exactly what is being smuggled:
+
+- **Left pane** — the payload you are smuggling, edited as multi-line text.
+  Each line is joined with `CRLF` when the request is built, so you type a
+  normal-looking request (`GET /admin HTTP/1.1`, `Host: ...`, ...).
+- **Right pane** — a live, byte-accurate preview of the *whole* assembled
+  request (readable text, CRLF shown as line breaks, other control bytes as
+  `\xNN`). It updates as you type and recomputes `Content-Length` etc.
+- **Locked** — the technique, target, host and path are shown at the top but
+  not editable here; they come from the config page, so only the smuggled part
+  is in your hands.
+- `Tab` switches focus between the two panes (use it to scroll a long preview
+  with `j`/`k`), `Esc` saves back to the field and returns to the config form.
+
+The composer only edits the payload; press **[ Execute ]** on the config form
+to actually build and send it, exactly as before.
 
 ### Key map
 

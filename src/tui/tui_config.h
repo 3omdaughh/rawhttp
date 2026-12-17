@@ -45,6 +45,7 @@ typedef enum
     RH_FLD_NUMBER,    /* decimal; empty allowed only if !required    */
     RH_FLD_CHOICE,    /* one of `choices` (cycled h/l/Enter)          */
     RH_FLD_TOGGLE,    /* 0/1                                          */
+    RH_FLD_MULTILINE, /* multi-line text, edited on the composer screen */
 } rh_fld_kind;
 
 #define RH_TUI_VAL_MAX 2048

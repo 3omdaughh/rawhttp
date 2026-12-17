@@ -104,8 +104,8 @@ static void init_smuggle(rh_tui_config *c)
     f = push(c, RH_F_PATH, "Path", RH_FLD_TEXT); set_text(f, "/");
     f = push(c, RH_F_SMUGHOST, "Smuggle Host", RH_FLD_TEXT);
     f->hint = "Host header (blank = target host)";
-    f = push(c, RH_F_SMUGGLED, "Smuggled bytes", RH_FLD_TEXT); set_text(f, "SMUGGLED");
-    f->required = 1;
+    f = push(c, RH_F_SMUGGLED, "Smuggled payload", RH_FLD_MULTILINE); set_text(f, "SMUGGLED");
+    f->required = 1; f->hint = "Enter: open the payload composer";
     f = push(c, RH_F_CL1, "CL1 override", RH_FLD_NUMBER);
     f->hint = "blank = auto (-1)";
     f = push(c, RH_F_CL2, "CL2 override", RH_FLD_NUMBER);
@@ -184,8 +184,8 @@ static void init_h2smuggle(rh_tui_config *c)
     f = push(c, RH_F_PATH, "Path", RH_FLD_TEXT); set_text(f, "/");
     f = push(c, RH_F_SMUGHOST, "Authority", RH_FLD_TEXT);
     f->hint = ":authority (blank = target host)";
-    f = push(c, RH_F_SMUGGLED, "Smuggled bytes", RH_FLD_TEXT); set_text(f, "SMUGGLED");
-    f->required = 1;
+    f = push(c, RH_F_SMUGGLED, "Smuggled payload", RH_FLD_MULTILINE); set_text(f, "SMUGGLED");
+    f->required = 1; f->hint = "Enter: open the payload composer";
     f = push(c, RH_F_CL1, "CL override", RH_FLD_NUMBER);
     f->hint = "cl only; blank = body_len-1";
     f = push(c, RH_F_METHOD, "Method", RH_FLD_TEXT);
@@ -250,7 +250,7 @@ int rh_tui_config_validate(const rh_tui_config *cfg, char *errbuf, size_t errcap
     for (size_t i = 0; i < cfg->field_count; i++)
     {
         const rh_tui_field *f = &cfg->fields[i];
-        if (f->kind == RH_FLD_TEXT || f->kind == RH_FLD_FILE)
+        if (f->kind == RH_FLD_TEXT || f->kind == RH_FLD_FILE || f->kind == RH_FLD_MULTILINE)
         {
             if (f->required && f->value[0] == '\0')
             {

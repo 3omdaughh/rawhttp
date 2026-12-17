@@ -46,6 +46,8 @@ typedef struct
     uint16_t resend_port;
     int      resend_tls;
     int      resend_insecure;
+    int      resend_h2;    /* 1: the request pane is an H2 intent form, resend over h2 */
+    int      resend_h2c;   /* h2 cleartext (prior-knowledge) rather than TLS+ALPN */
     rh_socket_config net;  /* timeout/proxy of the last run; reused by resend */
 } rh_tui_result;
 
@@ -70,5 +72,21 @@ void rh_tui_exec_join(pthread_t thread);
  * Returns 0 if the worker started, non-zero otherwise.
  */
 int  rh_tui_exec_resend(rh_tui_result *r, const void *bytes, size_t len, pthread_t *out_thread);
+
+/*
+ * Resend an edited HTTP/2 request. `text` is the editable intent form shown in
+ * the request pane (see tui_edit.h); it is parsed back into a request and sent
+ * over a fresh h2 connection to the captured resend_host/port. Requires
+ * r->can_resend && r->resend_h2. Returns 0 if the worker started.
+ */
+int  rh_tui_exec_resend_h2(rh_tui_result *r, const void *text, size_t len, pthread_t *out_thread);
+
+/*
+ * Render a byte-accurate, human-readable preview of the request the given
+ * smuggle config (RH_MODE_SMUGGLE or RH_MODE_H2SMUGGLE) would send, into `out`
+ * (this inits it). Used by the smuggle composer. Returns RH_OK, or an error
+ * with a short reason in `err` (when errcap > 0) if the payload cannot build.
+ */
+rh_err rh_tui_smuggle_preview(const rh_tui_config *cfg, rh_buf *out, char *err, size_t errcap);
 
 #endif /* RAWHTTP_TUI_EXEC_H */

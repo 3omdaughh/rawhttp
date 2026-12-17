@@ -74,6 +74,7 @@ is unit-testable without a terminal:
 | `tui_config.{c,h}` | Per-mode field model (only the options each CLI mode supports), defaults, and required-input validation. Pure. | no |
 | `tui_lines.{c,h}` | Capped lazy line-offset index for scrolling large buffers in O(viewport). Pure. | no |
 | `tui_tabs.{c,h}` | Tab helpers: the `:` command parser, tab-name cleanup, tab-bar scrolling. Pure. | no |
+| `tui_edit.{c,h}` | HTTP/2 request <-> editable text form (for the H2 Repeater) and the wire->readable-text renderer (for the smuggle composer preview). Pure. | no |
 | `tui_exec.{c,h}` | Bridges a validated config to `rh_client_request` / `rh_raw_*` / `rh_smuggle_build` / `rh_fuzz_*` / `rh_scan_run` on a **worker thread**, writing into a mutex-protected result buffer. No networking of its own. | no |
 | `tui_view.{c,h}` | ncurses rendering of the config and results screens, the two-window split, frames, and the line viewport. | yes |
 | `tui.{c,h}` | `rh_tui_run()`: tty guards, ncurses init/teardown (restored even on `Ctrl+C`), the tab list, tab bar and prompts, the per-tab screen state machine, the main loop, and the menu/help screens. | yes |

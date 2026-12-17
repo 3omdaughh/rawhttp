@@ -13,6 +13,7 @@
 #include "tui/tui_exec.h"
 #include "tui/tui_keys.h"
 #include "tui/tui_tabs.h"
+#include "tui/tui_edit.h"
 #include "tui/tui_view.h"
 
 /* Set by the signal handler; the main loop polls it and exits cleanly so the
@@ -166,10 +167,17 @@ static void draw_help(rh_tui_tab *a)
         "  Ctrl+w alone    does nothing until the next key",
         "  + / -           grow / shrink the focused window",
         "",
-        "Request editor (results screen, normal mode):",
+        "Request editor (results screen, Normal + HTTP/2):",
         "  i               edit the REQUEST window in place (Vim-style)",
         "  h/j/k/l 0 $ gg G move   x delete   a append   Esc leave to NAV",
-        "  Enter (NAV)     resend the edited request bytes verbatim",
+        "  Enter (NAV)     resend the edited request (HTTP/2 is re-encoded)",
+        "",
+        "Smuggled-payload composer (Smuggle + HTTP/2 Smuggling):",
+        "  On the 'Smuggled payload' field press Enter to open a full editor.",
+        "  Left pane edits the payload (multi-line); lines are joined with CRLF.",
+        "  Right pane previews the whole assembled request; the technique,",
+        "  target, host and path stay locked (change them on the config page).",
+        "  Tab switches panes, Esc saves and returns.",
         NULL,
     };
     int n = (int)(sizeof(lines) / sizeof(lines[0])) - 1;
@@ -246,6 +254,50 @@ static void scroll_bottom(rh_tui_tab *a, int pane)
 }
 
 /* ---- per-screen input ---- */
+
+/* ---- payload composer (multi-line smuggled-payload editor) ---- */
+
+/* Load the focused MULTILINE field into the compose buffer and open the
+ * composer. The field stores CRLF line endings; the editor works in LF. */
+static void compose_open(rh_tui_tab *a)
+{
+    rh_tui_field *f = (a->cfg_focus < (int)a->cfg.field_count) ? &a->cfg.fields[a->cfg_focus] : NULL;
+    if (!f || f->kind != RH_FLD_MULTILINE) return;
+    a->compose_field = (int)f->id;
+    a->compose.len = 0;
+    size_t vl = strlen(f->value);
+    for (size_t i = 0; i < vl; i++)
+    {
+        char c = f->value[i];
+        if (c == '\r' && i + 1 < vl && f->value[i + 1] == '\n') continue;   /* CRLF -> LF */
+        rh_buf_append(&a->compose, &c, 1);
+    }
+    a->compose_cur = a->compose.len;
+    a->compose_scroll = a->preview_scroll = 0;
+    a->compose_pane = 0;
+    a->screen = RH_SCR_COMPOSE;
+    a->keymode = RH_TUI_MODE_INSERT;
+}
+
+/* Write the compose buffer back into its field (LF -> CRLF) and return. */
+static void compose_save(rh_tui_tab *a)
+{
+    rh_tui_field *f = rh_tui_config_find(&a->cfg, (rh_tui_field_id)a->compose_field);
+    if (f)
+    {
+        size_t o = 0;
+        for (size_t i = 0; i < a->compose.len && o + 2 < RH_TUI_VAL_MAX; i++)
+        {
+            char c = a->compose.data[i];
+            if (c == '\n') { f->value[o++] = '\r'; f->value[o++] = '\n'; }
+            else f->value[o++] = c;
+        }
+        f->value[o] = '\0';
+    }
+    a->compose_field = 0;
+    a->screen = RH_SCR_CONFIG;
+    a->keymode = RH_TUI_MODE_NAV;
+}
 
 /* returns 1 to quit the app */
 static int handle_menu(rh_tui_tab *a, rh_tui_action act)
@@ -328,7 +380,8 @@ static int handle_config(rh_tui_tab *a, rh_tui_action act, int ch)
     case RH_ACT_TOP:    a->cfg_focus = 0; break;
     case RH_ACT_BOTTOM: a->cfg_focus = nfields; break;
     case RH_ACT_ENTER_INSERT:
-        if (f && (f->kind == RH_FLD_TEXT || f->kind == RH_FLD_FILE || f->kind == RH_FLD_NUMBER))
+        if (f && f->kind == RH_FLD_MULTILINE) compose_open(a);
+        else if (f && (f->kind == RH_FLD_TEXT || f->kind == RH_FLD_FILE || f->kind == RH_FLD_NUMBER))
         {
             a->keymode = RH_TUI_MODE_INSERT;
             a->editpos = (int)strlen(f->value);
@@ -337,6 +390,7 @@ static int handle_config(rh_tui_tab *a, rh_tui_action act, int ch)
     case RH_ACT_SELECT:
         if (!f) { start_execution(a); }         /* Execute row */
         else if (f->kind == RH_FLD_CHOICE || f->kind == RH_FLD_TOGGLE) cycle_choice(f, +1);
+        else if (f->kind == RH_FLD_MULTILINE) compose_open(a);
         else { a->keymode = RH_TUI_MODE_INSERT; a->editpos = (int)strlen(f->value); }
         break;
     case RH_ACT_RIGHT: if (f && (f->kind == RH_FLD_CHOICE || f->kind == RH_FLD_TOGGLE)) cycle_choice(f, +1); break;
@@ -485,7 +539,10 @@ static int handle_editor(rh_tui_tab *a, int ch)
     case 'x':                                      rbuf_delete(b, a->ecur); break;
     case KEY_ENTER: case '\n': case '\r':          /* resend edited bytes */
     {
-        if (rh_tui_exec_resend(&a->result, b->data, b->len, &a->worker) == 0)
+        int started = a->result.resend_h2
+            ? rh_tui_exec_resend_h2(&a->result, b->data, b->len, &a->worker)
+            : rh_tui_exec_resend(&a->result, b->data, b->len, &a->worker);
+        if (started == 0)
         {
             a->worker_active = 1;
             a->editing = 0;
@@ -499,6 +556,65 @@ static int handle_editor(rh_tui_tab *a, int ch)
     default: break;
     }
     editor_follow_cursor(a);
+    return 0;
+}
+
+/* Composer input: raw keys. Pane 0 edits the payload text; pane 1 scrolls the
+ * preview; Tab toggles panes; Esc saves and returns to the config screen. */
+static int handle_compose(rh_tui_tab *a, int ch)
+{
+    rh_buf *b = &a->compose;
+    if (ch == 27) { compose_save(a); return 0; }
+    if (ch == '\t') { a->compose_pane = !a->compose_pane; return 0; }
+
+    if (a->compose_pane == 1)
+    {
+        switch (ch)
+        {
+        case 'j': case KEY_DOWN: a->preview_scroll++; break;
+        case 'k': case KEY_UP:   if (a->preview_scroll > 0) a->preview_scroll--; break;
+        case 'g':                a->preview_scroll = 0; break;
+        default: break;
+        }
+        return 0;
+    }
+
+    switch (ch)
+    {
+    case KEY_BACKSPACE: case 127: case 8:
+        if (a->compose_cur > 0) { rbuf_delete(b, a->compose_cur - 1); a->compose_cur--; }
+        break;
+    case KEY_ENTER: case '\n': case '\r':
+        rbuf_insert(b, a->compose_cur, '\n'); a->compose_cur++;
+        break;
+    case KEY_LEFT:  if (a->compose_cur > 0) a->compose_cur--; break;
+    case KEY_RIGHT: if (a->compose_cur < b->len) a->compose_cur++; break;
+    case KEY_DOWN:
+    {
+        size_t col = a->compose_cur - line_start(b, a->compose_cur);
+        size_t nl = line_end(b, a->compose_cur);
+        if (nl < b->len)
+        {
+            size_t ns = nl + 1, ne = line_end(b, ns);
+            a->compose_cur = ns + col < ne ? ns + col : ne;
+        }
+        break;
+    }
+    case KEY_UP:
+    {
+        size_t ls = line_start(b, a->compose_cur), col = a->compose_cur - ls;
+        if (ls > 0)
+        {
+            size_t ps = line_start(b, ls - 1), pe = ls - 1;
+            a->compose_cur = ps + col < pe ? ps + col : pe;
+        }
+        break;
+    }
+    case KEY_RESIZE: break;
+    default:
+        if (ch >= 0x20 && ch < 0x7f) { rbuf_insert(b, a->compose_cur, ch); a->compose_cur++; }
+        break;
+    }
     return 0;
 }
 
@@ -681,6 +797,7 @@ static void tab_free(rh_tui_tab *t)
     if (t->worker_active) rh_tui_exec_join(t->worker);
     rh_lineidx_free(&t->idx[0]);
     rh_lineidx_free(&t->idx[1]);
+    rh_buf_free(&t->compose);
     rh_tui_result_free(&t->result);
     free(t);
 }
@@ -864,6 +981,7 @@ static int handle_screen(rh_tui_tab *t, rh_tui_action act, int ch)
     case RH_SCR_CONFIG:  return handle_config(t, act, ch);
     case RH_SCR_RESULTS: return handle_results(t, act);
     case RH_SCR_HELP:    return handle_help(t, act);
+    case RH_SCR_COMPOSE: return 0;
     }
     return 0;
 }
@@ -926,6 +1044,7 @@ int rh_tui_run(void)
             case RH_SCR_CONFIG:  rh_view_draw_config(t); break;
             case RH_SCR_RESULTS: rh_view_draw_results(t); break;
             case RH_SCR_HELP:    draw_help(t); break;
+            case RH_SCR_COMPOSE: rh_view_draw_compose(t); break;
             }
         }
         draw_prompt(&ws);
@@ -946,6 +1065,12 @@ int rh_tui_run(void)
 
         rh_tui_action act;
         int out_ch = 0;
+
+        if (t->screen == RH_SCR_COMPOSE)
+        {
+            handle_compose(t, ch);
+            continue;
+        }
 
         /* Request-window editor consumes raw keys directly, so Vim editing
          * never collides with the global navigation machine. Only the shared

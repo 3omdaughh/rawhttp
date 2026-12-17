@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 /*
  * Unit tests for the ncurses-free TUI logic: the Vim key state machine, the
  * per-mode config model + validation, the large-buffer line index, and the
@@ -20,6 +21,7 @@
 #include "tui/tui_keys.h"
 #include "tui/tui_lines.h"
 #include "tui/tui_tabs.h"
+#include "tui/tui_edit.h"
 
 /* --- key state machine --- */
 
@@ -258,6 +260,103 @@ static void test_concurrent_tabs(void)
     printf("test_concurrent_tabs passed\n");
 }
 
+/* --- H2 intent text round-trip (Repeater) --- */
+
+static void test_h2_intent_roundtrip(void)
+{
+    rh_h2_field fields[] = {
+        { "x-test", 6, "hello", 5 },
+        { "x-desync", 8, "a\r\nSmuggled: 1", 15 },   /* CR/LF in a value */
+    };
+    const char *body = "chunk\r\n0\r\n\r\n";
+    rh_buf text;
+    assert(rh_tui_h2_intent_build("POST", "https", "ex.com", "/a",
+                                  fields, 2, (const unsigned char *)body, strlen(body),
+                                  &text) == RH_OK);
+    /* the CR/LF value is escaped onto one line, not a real break */
+    assert(memmem(text.data, text.len, "x-desync: a\\r\\nSmuggled: 1\n", 0) != NULL ||
+           strstr(text.data, "x-desync: a\\r\\nSmuggled: 1") != NULL);
+
+    rh_tui_h2_intent in;
+    assert(rh_tui_h2_intent_parse(text.data, text.len, &in) == RH_OK);
+    assert(in.method && strncmp(in.method, "POST", 4) == 0);
+    assert(in.scheme && strncmp(in.scheme, "https", 5) == 0);
+    assert(in.authority && strncmp(in.authority, "ex.com", 6) == 0);
+    assert(in.path && strncmp(in.path, "/a", 2) == 0);
+    assert(in.field_count == 2);
+    assert(in.fields[0].name_len == 6 && memcmp(in.fields[0].name, "x-test", 6) == 0);
+    assert(in.fields[0].value_len == 5 && memcmp(in.fields[0].value, "hello", 5) == 0);
+    /* the escaped value decodes back to the exact CR/LF bytes */
+    assert(in.fields[1].value_len == 15 && memcmp(in.fields[1].value, "a\r\nSmuggled: 1", 15) == 0);
+    /* body survives byte-for-byte */
+    assert(in.body.len == strlen(body) && memcmp(in.body.data, body, in.body.len) == 0);
+    /* pseudo-headers must be NUL-terminated C strings (h2 encoder uses strlen) */
+    assert(strlen(in.method) == 4 && strlen(in.scheme) == 5 && strlen(in.authority) == 6);
+
+    rh_tui_h2_intent_free(&in);
+    rh_buf_free(&text);
+    printf("test_h2_intent_roundtrip passed\n");
+}
+
+static void test_h2_intent_edited(void)
+{
+    /* a hand-typed form, no body, extra spaces tolerated */
+    const char *t = ":method: GET\n:path: /x\nhost: example.com\n";
+    rh_tui_h2_intent in;
+    assert(rh_tui_h2_intent_parse(t, strlen(t), &in) == RH_OK);
+    assert(in.method && strncmp(in.method, "GET", 3) == 0);
+    assert(in.scheme == NULL);              /* caller defaults it */
+    assert(in.path && strncmp(in.path, "/x", 2) == 0);
+    assert(in.field_count == 1 && in.body.len == 0);
+    assert(memcmp(in.fields[0].name, "host", 4) == 0);
+    rh_tui_h2_intent_free(&in);
+    printf("test_h2_intent_edited passed\n");
+}
+
+static void test_wire_to_text(void)
+{
+    rh_buf out;
+    assert(rh_buf_init(&out, 0) == RH_OK);
+    const char *w = "POST / HTTP/1.1\r\nHost: h\r\n\r\n\x01X";
+    rh_tui_wire_to_text(&out, w, strlen(w));
+    /* CRLF -> single newline, control byte -> \xNN */
+    assert(memmem(out.data, out.len, "POST / HTTP/1.1\nHost: h\n\n\\x01X", 0) != NULL ||
+           strstr(out.data, "\\x01X") != NULL);
+    assert(memchr(out.data, '\r', out.len) == NULL);
+    rh_buf_free(&out);
+    printf("test_wire_to_text passed\n");
+}
+
+/* --- smuggle composer preview --- */
+
+static void test_smuggle_preview(void)
+{
+    rh_tui_config c;
+    rh_tui_config_init(&c, RH_MODE_SMUGGLE);
+    snprintf(rh_tui_config_find(&c, RH_F_TARGET)->value, RH_TUI_VAL_MAX, "victim.example:80");
+    snprintf(rh_tui_config_find(&c, RH_F_SMUGGLED)->value, RH_TUI_VAL_MAX,
+             "GET /admin HTTP/1.1\r\nX: y");
+
+    rh_buf pv; char err[128];
+    assert(rh_tui_smuggle_preview(&c, &pv, err, sizeof(err)) == RH_OK);
+    assert(pv.len > 0);
+    /* preview is readable text: the smuggled line and the framing are visible,
+     * and no raw CR remains */
+    assert(strstr(pv.data, "GET /admin HTTP/1.1") != NULL);
+    assert(strstr(pv.data, "Transfer-Encoding: chunked") != NULL);
+    assert(memchr(pv.data, '\r', pv.len) == NULL);
+    rh_buf_free(&pv);
+
+    /* H2 smuggle preview builds the intent form */
+    rh_tui_config_init(&c, RH_MODE_H2SMUGGLE);
+    snprintf(rh_tui_config_find(&c, RH_F_TARGET)->value, RH_TUI_VAL_MAX, "victim.example:443");
+    snprintf(rh_tui_config_find(&c, RH_F_SMUGGLED)->value, RH_TUI_VAL_MAX, "SMUGGLED");
+    assert(rh_tui_smuggle_preview(&c, &pv, err, sizeof(err)) == RH_OK);
+    assert(strstr(pv.data, ":method:") != NULL && strstr(pv.data, ":authority: victim.example") != NULL);
+    rh_buf_free(&pv);
+    printf("test_smuggle_preview passed\n");
+}
+
 /* --- config model --- */
 
 static void test_config_modes(void)
@@ -393,6 +492,10 @@ int main(void)
     test_keys_ctrl_w();
     test_keys_insert();
     test_keys_tabs();
+    test_h2_intent_roundtrip();
+    test_h2_intent_edited();
+    test_wire_to_text();
+    test_smuggle_preview();
     test_tab_commands();
     test_tab_names_and_bar();
     test_concurrent_tabs();

@@ -70,6 +70,9 @@ same raw-byte preservation — not a second client. Pick a mode from a menu,
 fill in only the options that mode supports, run it, and inspect the request
 and response in two scrollable windows. `j/k` scroll, `gg`/`G` jump,
 `Ctrl+w w` switches windows, `i` edits a field, `?` opens help, `q` quits.
+After a request you can edit it and resend (a Repeater) — in Normal and HTTP/2
+modes; the smuggling modes get a full-screen payload composer with a live
+preview of the assembled request.
 Work on several requests side by side in **tabs**: `gn` new, `gx` close,
 `gr` rename, `gt`/`gT` switch — each tab has its own mode, options, proxy and
 running request. Fuzz and Scan show a scrollable results log instead of a request/response

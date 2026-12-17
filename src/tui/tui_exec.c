@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "tui/tui_exec.h"
+#include "tui/tui_edit.h"
 
 #include <ctype.h>
 #include <stdarg.h>
@@ -546,27 +547,6 @@ static void run_scan(rh_tui_result *r, const rh_tui_config *c)
 
 /* ---- HTTP/2 client + downgrade smuggling ---- */
 
-/* Appends "  name: value\n" with control bytes shown as \xNN (so an injected
- * CR/LF is visible in the request pane, not acting on the terminal). */
-static void h2_field_into(rh_buf *b, const char *name, size_t nl, const char *val, size_t vl)
-{
-    rh_buf_append(b, "  ", 2);
-    for (size_t i = 0; i < nl; i++)
-    {
-        unsigned char ch = (unsigned char)name[i];
-        if (ch < 0x20 || ch == 0x7f) buf_printf(b, "\\x%02x", ch);
-        else rh_buf_append(b, &name[i], 1);
-    }
-    rh_buf_append(b, ": ", 2);
-    for (size_t i = 0; i < vl; i++)
-    {
-        unsigned char ch = (unsigned char)val[i];
-        if (ch < 0x20 || ch == 0x7f) buf_printf(b, "\\x%02x", ch);
-        else rh_buf_append(b, &val[i], 1);
-    }
-    rh_buf_append(b, "\n", 1);
-}
-
 /* Connects + (for TLS) negotiates ALPN h2. On ALPN mismatch, notes it into
  * `warn` but proceeds. Returns RH_OK with *t ready, or an error. */
 static rh_err h2_connect(const char *host, uint16_t port, int h2c, int insecure,
@@ -589,6 +569,28 @@ static rh_err h2_connect(const char *host, uint16_t port, int h2c, int insecure,
     if (strcmp(neg, "h2") != 0 && warn && warncap)
         snprintf(warn, warncap, " (ALPN got '%s', not h2)", neg[0] ? neg : "nothing");
     return RH_OK;
+}
+
+/* Render a decoded H2 response into the response pane + status line. Shared by
+ * the initial run and the Repeater resend. Caller holds r->lock. */
+static void render_h2_response(rh_tui_result *r, const rh_h2_response *resp, const char *warn)
+{
+    if (resp->frame_log.len)
+    {
+        buf_printf(&r->response, "--- frames ---\n");
+        rh_buf_append(&r->response, resp->frame_log.data, resp->frame_log.len);
+        buf_printf(&r->response, "--- response ---\n");
+    }
+    if (resp->status >= 0) buf_printf(&r->response, ":status %d\n", resp->status);
+    if (resp->headers_text.len) rh_buf_append(&r->response, resp->headers_text.data, resp->headers_text.len);
+    if (resp->body.len)
+    {
+        rh_buf_append(&r->response, "\n", 1);
+        rh_buf_append(&r->response, resp->body.data, resp->body.len);
+    }
+    snprintf(r->status, sizeof(r->status), "status %d  |  %zu body bytes%s%s%s",
+             resp->status, resp->body.len,
+             resp->got_goaway ? "  |  GOAWAY" : "", resp->got_rst ? "  |  RST_STREAM" : "", warn ? warn : "");
 }
 
 static void run_h2(rh_tui_result *r, const rh_tui_config *c, int is_smuggle)
@@ -662,17 +664,23 @@ static void run_h2(rh_tui_result *r, const rh_tui_config *c, int is_smuggle)
     if (have_sm) for (size_t j = 0; j < sm.field_count; j++) fields[k++] = sm.fields[j];
     for (size_t j = 0; j < uc; j++) fields[k++] = user[j];
 
-    /* request pane: the decoded intent we are about to HPACK-encode */
-    buf_printf(&r->request, "--- HTTP/2 %s %s -> %s:%u%s ---\n", method, path, host, port,
-               h2c ? " (h2c)" : " (TLS)");
-    h2_field_into(&r->request, ":method", 7, method, strlen(method));
-    h2_field_into(&r->request, ":scheme", 7, scheme, strlen(scheme));
-    h2_field_into(&r->request, ":authority", 10, authority, strlen(authority));
-    h2_field_into(&r->request, ":path", 5, path, strlen(path));
-    for (size_t j = 0; j < fc; j++)
-        h2_field_into(&r->request, fields[j].name, fields[j].name_len,
-                      fields[j].value ? fields[j].value : "", fields[j].value_len);
-    if (body_len) buf_printf(&r->request, "  [DATA body: %zu bytes]\n", body_len);
+    /* request pane: an editable, round-trippable H2 intent form (tui_edit.h),
+     * so the H2 Repeater can edit these bytes and resend them. */
+    rh_buf intent;
+    if (rh_tui_h2_intent_build(method, scheme, authority, path, fields, fc,
+                               (const unsigned char *)body, body_len, &intent) == RH_OK)
+    {
+        rh_buf_append(&r->request, intent.data, intent.len);
+        rh_buf_free(&intent);
+    }
+
+    /* capture the connection so the request pane can be edited and resent */
+    r->can_resend = 1;
+    r->resend_h2 = 1;
+    r->resend_h2c = h2c;
+    snprintf(r->resend_host, sizeof(r->resend_host), "%s", host);
+    r->resend_port = port;
+    r->resend_insecure = insecure;
 
     rh_h2_request req = {
         .method = method, .scheme = scheme, .authority = authority, .path = path,
@@ -704,24 +712,7 @@ static void run_h2(rh_tui_result *r, const rh_tui_config *c, int is_smuggle)
     free(host);
 
     if (e != RH_OK) { fail(r, rh_strerror(e)); return; }
-
-    if (resp.frame_log.len)
-    {
-        buf_printf(&r->response, "--- frames ---\n");
-        rh_buf_append(&r->response, resp.frame_log.data, resp.frame_log.len);
-        buf_printf(&r->response, "--- response ---\n");
-    }
-    if (resp.status >= 0) buf_printf(&r->response, ":status %d\n", resp.status);
-    if (resp.headers_text.len) rh_buf_append(&r->response, resp.headers_text.data, resp.headers_text.len);
-    if (resp.body.len)
-    {
-        rh_buf_append(&r->response, "\n", 1);
-        rh_buf_append(&r->response, resp.body.data, resp.body.len);
-    }
-
-    snprintf(r->status, sizeof(r->status), "status %d  |  %zu body bytes%s%s%s",
-             resp.status, resp.body.len,
-             resp.got_goaway ? "  |  GOAWAY" : "", resp.got_rst ? "  |  RST_STREAM" : "", warn);
+    render_h2_response(r, &resp, warn);
     rh_h2_response_free(&resp);
 }
 
@@ -883,4 +874,173 @@ int rh_tui_exec_resend(rh_tui_result *r, const void *bytes, size_t len, pthread_
         return -1;
     }
     return 0;
+}
+
+/* ---- H2 Repeater resend ---- */
+
+typedef struct
+{
+    rh_tui_result *r;
+    char *text;
+    size_t len;
+} rh_resend_h2_arg;
+
+static void *resend_h2_main(void *arg_)
+{
+    rh_resend_h2_arg *arg = arg_;
+    rh_tui_result *r = arg->r;
+
+    pthread_mutex_lock(&r->lock);
+    rh_socket_set_thread_config(&r->net);
+    r->response.len = 0;
+
+    rh_tui_h2_intent in;
+    rh_err e = rh_tui_h2_intent_parse(arg->text, arg->len, &in);
+    if (e != RH_OK) { fail(r, "could not parse the edited H2 request"); goto done; }
+
+    const char *method = in.method ? in.method : "GET";
+    const char *scheme = in.scheme ? in.scheme : (r->resend_h2c ? "http" : "https");
+    const char *authority = in.authority ? in.authority : r->resend_host;
+    const char *path = in.path ? in.path : "/";
+
+    rh_h2_request req = {
+        .method = method, .scheme = scheme, .authority = authority, .path = path,
+        .headers = in.fields, .header_count = in.field_count,
+        .body = (const unsigned char *)in.body.data, .body_len = in.body.len,
+    };
+
+    char warn[64] = {0};
+    rh_transport t;
+    net_begin(r);
+    e = h2_connect(r->resend_host, r->resend_port, r->resend_h2c, r->resend_insecure,
+                   &t, warn, sizeof(warn));
+    net_end(r);
+    if (e != RH_OK) { fail(r, rh_strerror(e)); rh_tui_h2_intent_free(&in); goto done; }
+
+    rh_h2_response resp;
+    net_begin(r);
+    e = rh_h2_send(&t, &req, &resp);
+    t.close(&t);
+    net_end(r);
+    rh_tui_h2_intent_free(&in);
+    if (e != RH_OK) { fail(r, rh_strerror(e)); goto done; }
+
+    render_h2_response(r, &resp, warn);
+    rh_h2_response_free(&resp);
+
+done:
+    r->done = 1;
+    pthread_mutex_unlock(&r->lock);
+    free(arg->text);
+    free(arg);
+    return NULL;
+}
+
+int rh_tui_exec_resend_h2(rh_tui_result *r, const void *text, size_t len, pthread_t *out_thread)
+{
+    if (!r->can_resend || !r->resend_h2) return -1;
+    rh_resend_h2_arg *arg = malloc(sizeof(*arg));
+    if (!arg) return -1;
+    arg->r = r;
+    arg->len = len;
+    arg->text = malloc(len ? len : 1);
+    if (!arg->text) { free(arg); return -1; }
+    if (len) memcpy(arg->text, text, len);
+
+    pthread_mutex_lock(&r->lock);
+    r->done = 0;
+    r->rc = 0;
+    r->response.len = 0;
+    snprintf(r->status, sizeof(r->status), "resending edited H2 request...");
+    pthread_mutex_unlock(&r->lock);
+
+    if (pthread_create(out_thread, NULL, resend_h2_main, arg) != 0)
+    {
+        free(arg->text);
+        free(arg);
+        return -1;
+    }
+    return 0;
+}
+
+/* ---- smuggle composer preview ---- */
+
+rh_err rh_tui_smuggle_preview(const rh_tui_config *cfg, rh_buf *out, char *err, size_t errcap)
+{
+    if (errcap) err[0] = '\0';
+    rh_err e = rh_buf_init(out, 0);
+    if (e != RH_OK) return e;
+
+    const char *smuggled = cfg_str(cfg, RH_F_SMUGGLED);
+    if (!smuggled || !*smuggled)
+    {
+        if (errcap) snprintf(err, errcap, "smuggled payload is empty");
+        return RH_OK;   /* empty preview, not a hard error */
+    }
+
+    if (cfg->mode == RH_MODE_SMUGGLE)
+    {
+        rh_smuggle_technique tech;
+        if (rh_smuggle_parse_technique(cfg_choice(cfg, RH_F_TECH), &tech) != RH_OK)
+        { if (errcap) snprintf(err, errcap, "unknown technique"); return RH_OK; }
+        rh_te_obfs obfs = RH_TE_OBFS_DUPE;
+        rh_smuggle_parse_obfs(cfg_choice(cfg, RH_F_TEOBFS), &obfs);
+
+        const char *smhost = cfg_str(cfg, RH_F_SMUGHOST);
+        const char *target = cfg_str(cfg, RH_F_TARGET);
+        char *thost = NULL; uint16_t tport = 0;
+        const char *host_header = (smhost && *smhost) ? smhost : NULL;
+        if (!host_header)
+        {
+            if (rh_raw_parse_target(target, &thost, &tport) == RH_OK) host_header = thost;
+            else host_header = "HOST";
+        }
+        const char *path = cfg_str(cfg, RH_F_PATH);
+        rh_buf payload;
+        rh_err be = rh_smuggle_build(tech, host_header, (path && *path) ? path : "/",
+                                     smuggled, cfg_long(cfg, RH_F_CL1, -1),
+                                     cfg_long(cfg, RH_F_CL2, -1), obfs, &payload);
+        free(thost);
+        if (be != RH_OK) { if (errcap) snprintf(err, errcap, "cannot build payload"); return RH_OK; }
+        rh_tui_wire_to_text(out, payload.data, payload.len);
+        rh_buf_free(&payload);
+    }
+    else if (cfg->mode == RH_MODE_H2SMUGGLE)
+    {
+        rh_h2_smuggle_technique tech;
+        if (rh_h2_smuggle_parse(cfg_choice(cfg, RH_F_H2TECH), &tech) != RH_OK)
+        { if (errcap) snprintf(err, errcap, "unknown H2 technique"); return RH_OK; }
+        rh_h2_smuggle sm;
+        if (rh_h2_smuggle_build(tech, smuggled, cfg_long(cfg, RH_F_CL1, -1), &sm) != RH_OK)
+        { if (errcap) snprintf(err, errcap, "cannot build payload"); return RH_OK; }
+
+        const char *smhost = cfg_str(cfg, RH_F_SMUGHOST);
+        const char *target = cfg_str(cfg, RH_F_TARGET);
+        char *thost = NULL; uint16_t tport = 0;
+        const char *authority = (smhost && *smhost) ? smhost : NULL;
+        if (!authority)
+        {
+            if (rh_raw_parse_target(target, &thost, &tport) == RH_OK) authority = thost;
+            else authority = "HOST";
+        }
+        int h2c = cfg_toggle(cfg, RH_F_H2C);
+        const char *method_in = cfg_str(cfg, RH_F_METHOD);
+        const char *method = (method_in && *method_in) ? method_in
+                           : (tech == RH_H2_CRLF ? "GET" : "POST");
+        const char *path_in = cfg_str(cfg, RH_F_PATH);
+
+        rh_buf intent;
+        rh_err be = rh_tui_h2_intent_build(method, h2c ? "http" : "https", authority,
+                                           (path_in && *path_in) ? path_in : "/",
+                                           sm.fields, sm.field_count,
+                                           sm.have_body ? (const unsigned char *)sm.body.data : NULL,
+                                           sm.have_body ? sm.body.len : 0, &intent);
+        free(thost);
+        rh_h2_smuggle_free(&sm);
+        if (be != RH_OK) { if (errcap) snprintf(err, errcap, "cannot build payload"); return RH_OK; }
+        rh_buf_append(out, intent.data, intent.len);
+        rh_buf_free(&intent);
+    }
+    else if (errcap) snprintf(err, errcap, "not a smuggle mode");
+    return RH_OK;
 }

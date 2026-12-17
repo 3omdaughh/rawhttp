@@ -78,6 +78,19 @@ static void field_value_str(const rh_tui_field *f, char *out, size_t cap)
     case RH_FLD_CHOICE:
         snprintf(out, cap, "< %s >", (f->choices && f->choices[f->choice]) ? f->choices[f->choice] : "");
         break;
+    case RH_FLD_MULTILINE:
+    {
+        if (!f->value[0]) { snprintf(out, cap, "%s", "<empty>  (Enter: composer)"); break; }
+        size_t lines = 1, shown = 0;
+        char first[64];
+        for (size_t i = 0; f->value[i]; i++) if (f->value[i] == '\n') lines++;
+        for (; shown < sizeof(first) - 1 && f->value[shown] && f->value[shown] != '\r' &&
+               f->value[shown] != '\n'; shown++) first[shown] = f->value[shown];
+        first[shown] = '\0';
+        snprintf(out, cap, "%s%s  [%zu line%s, Enter: composer]", first,
+                 f->value[shown] ? "..." : "", lines, lines == 1 ? "" : "s");
+        break;
+    }
     default:
         if (f->value[0]) snprintf(out, cap, "%s", f->value);
         else snprintf(out, cap, "%s", "<empty>");
@@ -259,4 +272,118 @@ void rh_view_draw_results(rh_tui_tab *a)
     else
         mvprintw(a->rows - 1, 1,
                  "Ctrl+w w Switch | +/- Resize | i Edit req | j/k Scroll | gg/G | h/l Pan | Esc Back | ? Help | q Quit");
+}
+
+/* ---- composer screen ---- */
+
+/* Walk a buffer line by line (split on '\n'), drawing [scroll, scroll+h) into
+ * the box at (y,x) w*h. If cur_line/cur_col are >= 0, mark that cell reverse. */
+static void compose_pane(int y, int x, int h, int w, const rh_buf *b, int scroll,
+                         int cur_line, int cur_col)
+{
+    int line = 0;
+    size_t i = 0, n = b ? b->len : 0;
+    for (;;)
+    {
+        if (line >= scroll + h) break;
+        size_t s = i;
+        while (i < n && b->data[i] != '\n') i++;
+        if (line >= scroll)
+        {
+            int ry = y + (line - scroll);
+            int col = 0;
+            for (size_t k = s; k < i && col < w; k++, col++)
+            {
+                unsigned char c = (unsigned char)b->data[k];
+                mvaddch(ry, x + col, (c >= 32 && c < 127) ? c : '.');
+            }
+        }
+        if (i >= n) break;
+        i++;   /* skip '\n' */
+        line++;
+    }
+    if (cur_line >= scroll && cur_line < scroll + h && cur_col >= 0 && cur_col < w)
+        mvchgat(y + (cur_line - scroll), x + cur_col, 1, A_REVERSE, 0, NULL);
+}
+
+void rh_view_draw_compose(rh_tui_tab *a)
+{
+    char title[128];
+    snprintf(title, sizeof(title), " rawhttp | %s | payload composer ",
+             rh_tui_mode_name(a->cfg.mode));
+    attron(A_BOLD);
+    mvaddnstr(0, 1, title, a->cols - 2);
+    attroff(A_BOLD);
+    mvhline(1, 0, ACS_HLINE, a->cols);
+
+    /* locked constants, pulled from the config page */
+    const rh_tui_field *tech = rh_tui_config_find_c(&a->cfg,
+                                a->cfg.mode == RH_MODE_H2SMUGGLE ? RH_F_H2TECH : RH_F_TECH);
+    const rh_tui_field *tgt  = rh_tui_config_find_c(&a->cfg, RH_F_TARGET);
+    const rh_tui_field *sh   = rh_tui_config_find_c(&a->cfg, RH_F_SMUGHOST);
+    const rh_tui_field *pth  = rh_tui_config_find_c(&a->cfg, RH_F_PATH);
+    const char *techv = (tech && tech->choices) ? tech->choices[tech->choice] : "?";
+    attron(A_DIM);
+    mvprintw(2, 2, "locked (edit on config page):  technique %s   target %s",
+             techv, tgt ? tgt->value : "");
+    mvprintw(3, 2, "host %s   path %s",
+             (sh && sh->value[0]) ? sh->value : "(= target)", pth ? pth->value : "/");
+    attroff(A_DIM);
+
+    int body_top = 5;
+    int body_bot = a->rows - 3;
+    int body_h = body_bot - body_top + 1;
+    if (body_h < 3) { mvprintw(a->rows - 1, 1, "window too small"); return; }
+
+    int lw = a->cols * 52 / 100;
+    if (lw < 12) lw = 12;
+    if (lw > a->cols - 12) lw = a->cols - 12;
+    int rw = a->cols - lw;
+    rh_view_frame(body_top, 0, body_h, lw);
+    rh_view_frame(body_top, lw, body_h, rw);
+    frame_title(body_top, 0, lw, "PAYLOAD (editable)", a->compose_pane == 0);
+    frame_title(body_top, lw, rw, "ASSEMBLED REQUEST (preview)", a->compose_pane == 1);
+
+    int inner_h = body_h - 2;
+
+    /* cursor line/col within the compose buffer */
+    int cl = 0, cc = 0;
+    for (size_t k = 0; k < a->compose_cur && k < a->compose.len; k++)
+        if (a->compose.data[k] == '\n') { cl++; cc = 0; } else cc++;
+    /* keep the cursor line visible */
+    if (cl < a->compose_scroll) a->compose_scroll = cl;
+    if (cl >= a->compose_scroll + inner_h) a->compose_scroll = cl - inner_h + 1;
+    if (a->compose_scroll < 0) a->compose_scroll = 0;
+
+    compose_pane(body_top + 1, 1, inner_h, lw - 2, &a->compose, a->compose_scroll,
+                 a->compose_pane == 0 ? cl : -1, cc);
+
+    /* live preview, rebuilt each draw so it tracks the unsaved edits: copy the
+     * config and overwrite the smuggled field with the current buffer (LF->CRLF
+     * exactly as compose_save() will store it). */
+    rh_tui_config tmp = a->cfg;
+    rh_tui_field *sf = rh_tui_config_find(&tmp, RH_F_SMUGGLED);
+    if (sf)
+    {
+        size_t o = 0;
+        for (size_t i = 0; i < a->compose.len && o + 2 < RH_TUI_VAL_MAX; i++)
+        {
+            char c = a->compose.data[i];
+            if (c == '\n') { sf->value[o++] = '\r'; sf->value[o++] = '\n'; }
+            else sf->value[o++] = c;
+        }
+        sf->value[o] = '\0';
+    }
+    rh_buf pv;
+    char perr[128] = {0};
+    if (rh_tui_smuggle_preview(&tmp, &pv, perr, sizeof(perr)) == RH_OK)
+    {
+        compose_pane(body_top + 1, lw + 1, inner_h, rw - 2, &pv, a->preview_scroll, -1, -1);
+        rh_buf_free(&pv);
+    }
+
+    mvhline(a->rows - 2, 0, ACS_HLINE, a->cols);
+    if (perr[0]) mvprintw(a->rows - 2, 2, " %.*s ", a->cols - 6, perr);
+    mvprintw(a->rows - 1, 1,
+             "INSERT text  |  Tab switch pane  |  j/k scroll preview  |  Esc save & back  |  lines joined with CRLF");
 }

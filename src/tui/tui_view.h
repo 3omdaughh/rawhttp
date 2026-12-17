@@ -17,6 +17,7 @@ typedef enum
     RH_SCR_CONFIG,
     RH_SCR_RESULTS,
     RH_SCR_HELP,
+    RH_SCR_COMPOSE,     /* full-screen multi-line payload editor */
 } rh_tui_screen;
 
 /* State of one tab: its own screen, config, worker and result, fully
@@ -58,6 +59,15 @@ typedef struct rh_tui_tab
      * the results screen, resent verbatim without leaving to config. */
     int editing;                    /* editor active on the REQUEST pane */
     size_t ecur;                    /* cursor as a byte offset into result.request */
+
+    /* Composer screen: a multi-line editor over one config field's value, with
+     * the fixed constants and a live assembled-request preview shown locked. */
+    int compose_field;              /* rh_tui_field_id being composed, 0 = none */
+    rh_buf compose;                 /* the editable text (LF-separated lines) */
+    size_t compose_cur;            /* cursor, byte offset into compose */
+    int compose_scroll;            /* first visible editor line */
+    int compose_pane;              /* 0 = edit payload, 1 = scroll preview */
+    int preview_scroll;
 } rh_tui_tab;
 
 /* Draw a box frame using ACS line chars (shared with the menu/help screens). */
@@ -66,5 +76,6 @@ void rh_view_frame(int y, int x, int h, int w);
 /* Screen renderers (assume erase() already called; they do not refresh()). */
 void rh_view_draw_config(rh_tui_tab *a);
 void rh_view_draw_results(rh_tui_tab *a);
+void rh_view_draw_compose(rh_tui_tab *a);
 
 #endif /* RAWHTTP_TUI_VIEW_H */
