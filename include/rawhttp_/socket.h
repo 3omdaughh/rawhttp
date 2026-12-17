@@ -30,6 +30,30 @@ void rh_socket_set_default_timeout(int timeout_ms);
 void rh_socket_set_proxy(const char *host, uint16_t port);
 
 /*
+ * Per-thread override of the config above, for a front-end that runs several
+ * independent requests at once (the TUI's tabs): each worker thread connects
+ * with its own timeout/proxy, so one request can never go out through - or
+ * bypass - another one's proxy.
+ */
+typedef struct
+{
+    int      timeout_ms;          /* <= 0: no timeout */
+    int      proxy_set;
+    char     proxy_host[256];
+    uint16_t proxy_port;
+} rh_socket_config;
+
+/* Fills in the proxy part of *c; `host` NULL clears it. */
+void rh_socket_config_set_proxy(rh_socket_config *c, const char *host, uint16_t port);
+
+/* Overrides the config for the calling thread only (copied). NULL reverts to
+ * the process-wide defaults. Threads do NOT inherit it from their creator. */
+void rh_socket_set_thread_config(const rh_socket_config *c);
+
+/* Copies out the config in effect for the calling thread. */
+void rh_socket_get_config(rh_socket_config *out);
+
+/*
  * Resolves `host` via getaddrinfo() (AF_UNSPEC, SOCK_STREAM - tries IPv6
  * and IPv4) and connects to `port`, trying each returned address in turn
  * until one succeeds. Honors the timeout/proxy config above. On success,

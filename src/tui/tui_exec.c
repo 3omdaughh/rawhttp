@@ -135,25 +135,34 @@ static long cfg_long(const rh_tui_config *c, rh_tui_field_id id, long dflt)
     return strtol(s, NULL, 10);
 }
 
-/* Apply the process-wide connection config (timeout/proxy) before connecting.
+/* Read the connection config (timeout/proxy) out of `c`. It is applied per
+ * worker thread, never process-wide, so concurrent tabs stay independent.
  * Returns RH_OK or an error if the proxy target is malformed. */
-static rh_err apply_globals(const rh_tui_config *c)
+static rh_err read_net_config(const rh_tui_config *c, rh_socket_config *net)
 {
-    rh_socket_set_default_timeout((int)cfg_long(c, RH_F_TIMEOUT, 0));
+    memset(net, 0, sizeof(*net));
+    net->timeout_ms = (int)cfg_long(c, RH_F_TIMEOUT, 0);
     const char *proxy = cfg_str(c, RH_F_PROXY);
     if (proxy && *proxy)
     {
         char *ph = NULL; uint16_t pp = 0;
         rh_err e = rh_raw_parse_target(proxy, &ph, &pp);
         if (e != RH_OK) return e;
-        rh_socket_set_proxy(ph, pp);
+        rh_socket_config_set_proxy(net, ph, pp);
         free(ph);
     }
-    else rh_socket_set_proxy(NULL, 0);
     return RH_OK;
 }
 
-/* ---- per-mode runners (write into the locked result's buffers) ---- */
+/* ---- per-mode runners (write into the locked result's buffers) ----
+ *
+ * A runner is entered with r->lock held and drops it around every blocking
+ * call (net_begin/net_end), so the UI thread can keep drawing this tab and
+ * service the others while a request is in flight. Between the two, the worker
+ * must not touch any r-> field the UI writes or reads. */
+
+static void net_begin(rh_tui_result *r) { pthread_mutex_unlock(&r->lock); }
+static void net_end(rh_tui_result *r)   { pthread_mutex_lock(&r->lock); }
 
 static void fail(rh_tui_result *r, const char *msg)
 {
@@ -232,7 +241,9 @@ static void run_normal(rh_tui_result *r, const rh_tui_config *c)
 
     rh_response resp;
     rh_timing timing;
+    net_begin(r);
     rh_err e = rh_client_request(&url, method, hdrs, hc, body, body_len, insecure, &resp, &timing);
+    net_end(r);
     rh_url_free(&url);
     if (have_filebody) rh_buf_free(&filebody);
 
@@ -323,6 +334,7 @@ static void run_raw_or_smuggle(rh_tui_result *r, const rh_tui_config *c, int is_
     rh_buf response;
     rh_timing timing;
     rh_err e;
+    net_begin(r);
     if (have_p2)
     {
         rh_buf seq[2] = { payload, payload2 };
@@ -330,6 +342,7 @@ static void run_raw_or_smuggle(rh_tui_result *r, const rh_tui_config *c, int is_
     }
     else
         e = rh_raw_send_and_dump(host, port, use_tls, insecure, &payload, &response, &timing);
+    net_end(r);
 
     free(host);
     rh_buf_free(&payload);
@@ -369,7 +382,9 @@ static void run_fuzz(rh_tui_result *r, const rh_tui_config *c)
     { free(host); rh_buf_free(&tmpl); fail(r, "failed to build baseline"); return; }
 
     rh_buf base_resp; rh_timing base_tm;
+    net_begin(r);
     rh_err be = rh_raw_send_and_dump(host, port, use_tls, insecure, &base_req, &base_resp, &base_tm);
+    net_end(r);
     int base_status = be == RH_OK ? peek_status_code(&base_resp) : -1;
     size_t base_len = be == RH_OK ? base_resp.len : 0;
     double base_ttfb = be == RH_OK ? base_tm.ttfb_ms : -1.0;
@@ -399,7 +414,9 @@ static void run_fuzz(rh_tui_result *r, const rh_tui_config *c)
             continue;
         }
         rh_buf resp; rh_timing tm;
+        net_begin(r);   /* also publishes progress: the log fills live */
         rh_err se = rh_raw_send_and_dump(host, port, use_tls, insecure, &mut, &resp, &tm);
+        net_end(r);
         int status = se == RH_OK ? peek_status_code(&resp) : -1;
         size_t len = se == RH_OK ? resp.len : 0;
         double ttfb = se == RH_OK ? tm.ttfb_ms : -1.0;
@@ -428,10 +445,6 @@ static void run_fuzz(rh_tui_result *r, const rh_tui_config *c)
         if (anom) anomalies++;
         if (se == RH_OK) rh_buf_free(&resp);
         rh_buf_free(&mut);
-
-        /* publish progress so the UI can show the log filling live */
-        pthread_mutex_unlock(&r->lock);
-        pthread_mutex_lock(&r->lock);
     }
 
     buf_printf(&r->response, "\n%zu/%zu mutations flagged\n", anomalies, n);
@@ -483,7 +496,9 @@ static void run_scan(rh_tui_result *r, const rh_tui_config *c)
     rh_scan_result *res = calloc(count, sizeof(*res));
     if (!res) { for (size_t k = 0; k < count; k++) free(urls[k]); free(urls); fail(r, "out of memory"); return; }
 
+    net_begin(r);
     rh_err e = rh_scan_run(urls, count, insecure, conc, res);
+    net_end(r);
     if (e != RH_OK)
     {
         free(res);
@@ -667,7 +682,9 @@ static void run_h2(rh_tui_result *r, const rh_tui_config *c, int is_smuggle)
 
     char warn[64] = {0};
     rh_transport t;
+    net_begin(r);
     rh_err e = h2_connect(host, port, h2c, insecure, &t, warn, sizeof(warn));
+    net_end(r);
     if (e != RH_OK)
     {
         free(fields);
@@ -678,8 +695,10 @@ static void run_h2(rh_tui_result *r, const rh_tui_config *c, int is_smuggle)
     }
 
     rh_h2_response resp;
+    net_begin(r);
     e = rh_h2_send(&t, &req, &resp);
     t.close(&t);
+    net_end(r);
     free(fields);
     if (have_sm) rh_h2_smuggle_free(&sm);
     free(host);
@@ -721,10 +740,10 @@ static void *worker_main(void *arg_)
 
     pthread_mutex_lock(&r->lock);
 
-    snprintf(r->title, sizeof(r->title), "rawhttp | %s", rh_tui_mode_name(arg->cfg.mode));
     snprintf(r->status, sizeof(r->status), "running...");
 
-    rh_err ge = apply_globals(&arg->cfg);
+    rh_err ge = read_net_config(&arg->cfg, &r->net);
+    rh_socket_set_thread_config(&r->net);
     if (ge != RH_OK)
     {
         fail(r, "invalid proxy host:port");
@@ -765,6 +784,10 @@ int rh_tui_exec_start(rh_tui_result *r, const rh_tui_config *cfg, pthread_t *out
     r->response.len = 0;
     r->status[0] = '\0';
     r->can_resend = 0;      /* each run re-declares whether its pane is editable */
+    /* The UI draws while we run, so it must not see the previous run's view. */
+    r->layout = (cfg->mode == RH_MODE_FUZZ || cfg->mode == RH_MODE_SCAN) ? RH_LAYOUT_LOG
+                                                                         : RH_LAYOUT_SPLIT;
+    snprintf(r->title, sizeof(r->title), "rawhttp | %s", rh_tui_mode_name(cfg->mode));
     pthread_mutex_unlock(&r->lock);
 
     if (pthread_create(out_thread, NULL, worker_main, arg) != 0)
@@ -803,8 +826,11 @@ static void *resend_main(void *arg_)
 
     rh_buf response;
     rh_timing timing;
+    rh_socket_set_thread_config(&r->net);   /* same proxy/timeout as the original */
+    net_begin(r);   /* resend_* are only written by a run, and none is active */
     rh_err e = rh_raw_send_and_dump(r->resend_host, r->resend_port, r->resend_tls,
                                     r->resend_insecure, &payload, &response, &timing);
+    net_end(r);
     rh_buf_free(&payload);
 
     r->response.len = 0;

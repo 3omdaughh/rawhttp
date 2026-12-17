@@ -112,7 +112,8 @@ $(TEST_BUILD_DIR)/%: $(TEST_DIR)/%.c $(LIB) | $(TEST_BUILD_DIR)
 # linkage needed) against the library. This explicit rule overrides the
 # generic one above for test_tui, and builds even when TUI=0.
 TUI_CORE_SRCS := $(TUI_SRC_DIR)/tui_keys.c $(TUI_SRC_DIR)/tui_config.c \
-                 $(TUI_SRC_DIR)/tui_lines.c $(TUI_SRC_DIR)/tui_exec.c
+                 $(TUI_SRC_DIR)/tui_lines.c $(TUI_SRC_DIR)/tui_exec.c \
+                 $(TUI_SRC_DIR)/tui_tabs.c
 $(TEST_BUILD_DIR)/test_tui: $(TEST_DIR)/test_tui.c $(TUI_CORE_SRCS) $(LIB) | $(TEST_BUILD_DIR)
 	$(CC) $(CFLAGS) -Isrc $(TEST_DIR)/test_tui.c $(TUI_CORE_SRCS) $(LIB) -o $@ $(LDFLAGS) $(LDLIBS)
 

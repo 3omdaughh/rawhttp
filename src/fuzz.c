@@ -1,5 +1,6 @@
 #include "rawhttp_/fuzz.h"
 
+#include <pthread.h>
 #include <string.h>
 
 #define RH_FUZZ_LONG1_LEN 1000
@@ -7,16 +8,12 @@
 
 static char long1_buf[RH_FUZZ_LONG1_LEN];
 static char long2_buf[RH_FUZZ_LONG2_LEN];
-static int long_bufs_ready = 0;
+static pthread_once_t long_bufs_once = PTHREAD_ONCE_INIT;
 
-static void ensure_long_bufs(void)
+static void fill_long_bufs(void)
 {
-    if (!long_bufs_ready)
-    {
-        memset(long1_buf, 'A', sizeof(long1_buf));
-        memset(long2_buf, 'A', sizeof(long2_buf));
-        long_bufs_ready = 1;
-    }
+    memset(long1_buf, 'A', sizeof(long1_buf));
+    memset(long2_buf, 'A', sizeof(long2_buf));
 }
 
 static const rh_fuzz_payload default_payloads[] = 
@@ -37,7 +34,7 @@ static const rh_fuzz_payload default_payloads[] =
 
 size_t rh_fuzz_default_payloads(const rh_fuzz_payload **out)
 {
-    ensure_long_bufs();
+    pthread_once(&long_bufs_once, fill_long_bufs);
     *out = default_payloads;
     return sizeof(default_payloads) / sizeof(default_payloads[0]);
 }

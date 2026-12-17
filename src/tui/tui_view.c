@@ -85,7 +85,7 @@ static void field_value_str(const rh_tui_field *f, char *out, size_t cap)
     }
 }
 
-void rh_view_draw_config(rh_tui_app *a)
+void rh_view_draw_config(rh_tui_tab *a)
 {
     char title[128];
     snprintf(title, sizeof(title), " rawhttp | %s ", rh_tui_mode_name(a->cfg.mode));
@@ -155,7 +155,7 @@ void rh_view_draw_config(rh_tui_app *a)
 
 /* ---- results screen ---- */
 
-static void pane_footer(rh_tui_app *a, int y, int x, int w, int paneidx, rh_lineidx *idx)
+static void pane_footer(rh_tui_tab *a, int y, int x, int w, int paneidx, rh_lineidx *idx)
 {
     char info[64];
     snprintf(info, sizeof(info), " %zu lines%s ", idx->count, idx->truncated ? " (truncated)" : "");
@@ -164,7 +164,7 @@ static void pane_footer(rh_tui_app *a, int y, int x, int w, int paneidx, rh_line
     (void)a; (void)paneidx;
 }
 
-void rh_view_draw_results(rh_tui_app *a)
+void rh_view_draw_results(rh_tui_tab *a)
 {
     pthread_mutex_lock(&a->result.lock);
     int done = a->result.done;

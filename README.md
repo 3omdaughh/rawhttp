@@ -70,7 +70,9 @@ same raw-byte preservation — not a second client. Pick a mode from a menu,
 fill in only the options that mode supports, run it, and inspect the request
 and response in two scrollable windows. `j/k` scroll, `gg`/`G` jump,
 `Ctrl+w w` switches windows, `i` edits a field, `?` opens help, `q` quits.
-Fuzz and Scan show a scrollable results log instead of a request/response
+Work on several requests side by side in **tabs**: `gn` new, `gx` close,
+`gr` rename, `gt`/`gT` switch — each tab has its own mode, options, proxy and
+running request. Fuzz and Scan show a scrollable results log instead of a request/response
 split. The CLI is completely unchanged; the TUI just collects input and calls
 the same functions. See [docs/USAGE.md](docs/USAGE.md#interactive-tui-rawhttp--t)
 for the full key map and workflow.

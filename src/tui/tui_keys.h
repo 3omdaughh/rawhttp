@@ -8,7 +8,7 @@
  * terminal: callers feed it raw key codes (plain bytes for ASCII, plus the
  * synthetic values in rh_tui_key for the few special keys the TUI cares about)
  * and it returns a single high-level action per key. The multi-key Vim
- * sequences (`Ctrl+w w`, `gg`) are implemented here as explicit pending states,
+ * sequences (`Ctrl+w w`, `gg`, `gt`, `3gt`) are implemented here as explicit pending states,
  * NOT as simultaneous combinations.
  *
  * Two interaction modes exist, mirroring Vim:
@@ -68,6 +68,13 @@ typedef enum
     RH_ACT_INSERT_CHAR,    /* printable / Tab in insert -> see out_ch */
     RH_ACT_INSERT_BACKSPACE,
     RH_ACT_INSERT_SUBMIT,  /* Enter in insert   */
+    RH_ACT_TAB_NEXT,       /* gt                */
+    RH_ACT_TAB_PREV,       /* gT                */
+    RH_ACT_TAB_GOTO,       /* {N}gt -> N (1-based) in out_ch */
+    RH_ACT_TAB_NEW,        /* gn                */
+    RH_ACT_TAB_CLOSE,      /* gx                */
+    RH_ACT_TAB_RENAME,     /* gr                */
+    RH_ACT_COMMAND,        /* :                 */
 } rh_tui_action;
 
 /* Transient sequence state. Zero-initialize before first use. */
@@ -75,12 +82,14 @@ typedef struct
 {
     int ctrl_w_pending;  /* saw Ctrl+w, awaiting the next key   */
     int g_pending;       /* saw a lone 'g', awaiting a second   */
+    int count;           /* numeric prefix typed so far (0 = none), for {N}gt */
 } rh_tui_keystate;
 
 static inline void rh_tui_keystate_reset(rh_tui_keystate *s)
 {
     s->ctrl_w_pending = 0;
     s->g_pending = 0;
+    s->count = 0;
 }
 
 /*
@@ -97,5 +106,13 @@ static inline void rh_tui_keystate_reset(rh_tui_keystate *s)
  *     Tab/j/k/etc. are literal. (Window switching is a NAV-mode action.)
  */
 rh_tui_action rh_tui_key_feed(rh_tui_keystate *s, rh_tui_mode mode, int key, int *out_ch);
+
+/*
+ * The part of NAV shared with the REQUEST editor, which otherwise interprets
+ * raw keys itself: counts, the `g` prefix (gg and the tab keys) and `:`.
+ * Returns 1 if the key was consumed, with *act set (RH_ACT_NONE while a
+ * sequence is pending); 0 if the caller should interpret the key.
+ */
+int rh_tui_prefix_feed(rh_tui_keystate *s, int key, rh_tui_action *act, int *out_ch);
 
 #endif /* RAWHTTP_TUI_KEYS_H */

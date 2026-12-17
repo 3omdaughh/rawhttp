@@ -42,10 +42,48 @@ static rh_tui_action insert_mode(int key, int *out_ch)
     }
 }
 
+int rh_tui_prefix_feed(rh_tui_keystate *s, int key, rh_tui_action *act, int *out_ch)
+{
+    int count = s->count;
+    *act = RH_ACT_NONE;
+
+    if (s->g_pending)
+    {
+        rh_tui_keystate_reset(s);
+        switch (key)
+        {
+        case 'g': *act = RH_ACT_TOP; return 1;
+        case 't':
+            *act = count ? RH_ACT_TAB_GOTO : RH_ACT_TAB_NEXT;
+            if (count && out_ch) *out_ch = count;
+            return 1;
+        case 'T': *act = RH_ACT_TAB_PREV; return 1;
+        case 'n': *act = RH_ACT_TAB_NEW; return 1;
+        case 'x': *act = RH_ACT_TAB_CLOSE; return 1;
+        case 'r': *act = RH_ACT_TAB_RENAME; return 1;
+        default:  count = 0; break;   /* not a g-command: interpret it on its own */
+        }
+    }
+
+    /* '0' only continues a count; on its own it is a key (line start). */
+    if ((key >= '1' && key <= '9') || (key == '0' && count))
+    {
+        s->count = count * 10 + (key - '0');
+        if (s->count > 9999) s->count = 9999;
+        return 1;
+    }
+    if (key == 'g')
+    {
+        s->g_pending = 1;             /* keeps the count for {N}gt */
+        return 1;
+    }
+    s->count = 0;
+    if (key == ':') { *act = RH_ACT_COMMAND; return 1; }
+    return 0;
+}
+
 static rh_tui_action nav_mode(rh_tui_keystate *s, int key, int *out_ch)
 {
-    (void)out_ch;
-
     /* Ctrl+w sequence: pending state, resolved on the NEXT key. */
     if (s->ctrl_w_pending)
     {
@@ -57,23 +95,13 @@ static rh_tui_action nav_mode(rh_tui_keystate *s, int key, int *out_ch)
 
     if (key == RH_TUI_CTRL_W)
     {
-        s->g_pending = 0;
+        rh_tui_keystate_reset(s);
         s->ctrl_w_pending = 1;
         return RH_ACT_NONE;   /* wait; never switch on Ctrl+w alone */
     }
 
-    /* `gg` sequence. */
-    if (s->g_pending)
-    {
-        s->g_pending = 0;
-        if (key == 'g') return RH_ACT_TOP;
-        /* else fall through to interpret this key on its own */
-    }
-    if (key == 'g')
-    {
-        s->g_pending = 1;
-        return RH_ACT_NONE;
-    }
+    rh_tui_action act;
+    if (rh_tui_prefix_feed(s, key, &act, out_ch)) return act;
 
     switch (key)
     {
@@ -106,8 +134,7 @@ rh_tui_action rh_tui_key_feed(rh_tui_keystate *s, rh_tui_mode mode, int key, int
     {
         /* Insert mode has no multi-key nav sequences; clear any stale pending
          * flags so a mode switch can't leave the machine half-way through one. */
-        s->ctrl_w_pending = 0;
-        s->g_pending = 0;
+        rh_tui_keystate_reset(s);
         return insert_mode(key, out_ch);
     }
     return nav_mode(s, key, out_ch);

@@ -402,6 +402,32 @@ exit, including on `Ctrl+C`.
    decoded `:status`/headers/body on the right (edit-and-resend is Normal-only,
    since it replays HTTP/1.1 bytes).
 
+### Tabs
+
+The bar at the top of the screen lists the open tabs. Each tab is fully
+independent — its own mode, options, timeout/proxy, request, response and
+editor state — and requests in different tabs run at the same time. A `*`
+after a tab's name means its request is still running.
+
+| Key | Command | Action |
+| --- | ------- | ------ |
+| `gn` | `:tabnew [NAME]` | open a new tab after the current one |
+| `gx` | `:tabclose`, `:q` | close the current tab (`:q` on the last tab quits) |
+| `gr` | `:tabrename [NAME]` | rename the current tab; an empty name restores the automatic one |
+| `gt` | `:tabnext` | next tab (wraps around) |
+| `gT` | `:tabprevious` | previous tab (wraps around) |
+| `3gt` | `:tabnext 3` | go to tab 3 |
+| | `:qa` | quit without asking |
+
+These work on every screen in NAV mode, including the REQUEST editor; while
+typing in INSERT mode they are plain text, so press `Esc` first. At a prompt,
+`Enter` accepts, `Esc` cancels and `Ctrl+u` clears the line. Vim's short forms
+`:tabe`, `:tabc`, `:tabn` and `:tabp` work too.
+
+Closing a tab discards its request and response. If the request is still in
+flight it is not aborted: it finishes in the background and its result is
+dropped. Up to 64 tabs can be open. Tabs are not saved when you quit.
+
 ### Edit & resend the request (Repeater)
 
 In **Normal** mode, after a request runs you can edit it in place and resend
@@ -437,7 +463,9 @@ text entry. The current mode is shown in the status bar.
 | `Esc` | leave INSERT, or go back a screen |
 | `Tab` | inserts a literal tab in INSERT (**never** switches windows) |
 | `?` | contextual help |
-| `q` | quit |
+| `gt` / `gT` / `gn` / `gx` / `gr` | tabs: next / previous / new / close / rename (see [Tabs](#tabs)) |
+| `:` | command line |
+| `q` | quit (asks first when several tabs are open) |
 
 **Window switching is a real two-key sequence**, exactly like Vim: press
 `Ctrl+w`, release it, then press `w`. `Ctrl+w` on its own does nothing until
@@ -456,14 +484,16 @@ run; validation errors appear in the status bar.
 
 ### Notes & limits
 
-- Execution runs on a worker thread, so the UI never freezes during a request;
-  a spinner shows while it works.
+- Execution runs on one worker thread per tab, so the UI never freezes during a
+  request; a spinner shows while it works. A tab runs one request at a time:
+  if you press `Esc` while it is running, wait for it to finish before you
+  execute again in that tab.
 - Very large responses are rendered up to an 8&nbsp;MiB view window (panes show
   a "truncated" marker past that); the full bytes are kept intact in memory and
   are never altered.
 - On quit while a request is still in flight, the terminal is restored first,
   then the tool waits for the in-flight network operation to finish (bounded by
-  `--timeout`/the field's timeout if set).
+  `--timeout`/the field's timeout if set). Press `Ctrl+C` to abort the wait.
 
 ---
 

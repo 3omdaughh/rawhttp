@@ -5,6 +5,7 @@
 
 #include "rawhttp_/client.h"
 #include "rawhttp_/response.h"
+#include "rawhttp_/socket.h"
 #include "rawhttp_/url.h"
 
 typedef struct
@@ -13,6 +14,7 @@ typedef struct
     size_t           count;
     int              insecure;
     rh_scan_result  *results;
+    rh_socket_config net;    /* the caller's connection config, for the workers */
 
     pthread_mutex_t  lock;   /* guards `next` only */
     size_t           next;   /* index of the next unclaimed target */
@@ -60,6 +62,13 @@ static void *worker(void *arg)
     return NULL;
 }
 
+/* A thread-local config is not inherited, so hand the caller's to each worker. */
+static void *worker_thread(void *arg)
+{
+    rh_socket_set_thread_config(&((scan_shared *)arg)->net);
+    return worker(arg);
+}
+
 rh_err rh_scan_run(char **urls, size_t count, int insecure, int concurrency,
                    rh_scan_result *results_out)
 {
@@ -76,6 +85,7 @@ rh_err rh_scan_run(char **urls, size_t count, int insecure, int concurrency,
         .results  = results_out,
         .next     = 0,
     };
+    rh_socket_get_config(&shared.net);
     if (pthread_mutex_init(&shared.lock, NULL) != 0) return RH_ERR_IO;
 
     pthread_t *threads = malloc((size_t)concurrency * sizeof(*threads));
@@ -88,7 +98,7 @@ rh_err rh_scan_run(char **urls, size_t count, int insecure, int concurrency,
     int spawned = 0;
     for (int i = 0; i < concurrency; i++)
     {
-        if (pthread_create(&threads[i], NULL, worker, &shared) != 0) break;
+        if (pthread_create(&threads[i], NULL, worker_thread, &shared) != 0) break;
         spawned++;
     }
 

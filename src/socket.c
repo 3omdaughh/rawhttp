@@ -12,28 +12,48 @@
 #include <sys/time.h>
 #include <unistd.h>
 
-/* --- process-wide connection config (see socket.h) --- */
+/* --- connection config (see socket.h) --- */
 
-static int      g_timeout_ms = 0;
-static int      g_proxy_set  = 0;
-static char     g_proxy_host[256];
-static uint16_t g_proxy_port = 0;
+static rh_socket_config g_conf;                     /* process-wide default   */
+static _Thread_local rh_socket_config t_conf;       /* per-thread override... */
+static _Thread_local int t_conf_set = 0;            /* ...only when this is 1 */
+
+static const rh_socket_config *conf(void)
+{
+    return t_conf_set ? &t_conf : &g_conf;
+}
 
 void rh_socket_set_default_timeout(int timeout_ms)
 {
-    g_timeout_ms = timeout_ms;
+    g_conf.timeout_ms = timeout_ms;
+}
+
+void rh_socket_config_set_proxy(rh_socket_config *c, const char *host, uint16_t port)
+{
+    if (!host)
+    {
+        c->proxy_set = 0;
+        return;
+    }
+    snprintf(c->proxy_host, sizeof(c->proxy_host), "%s", host);
+    c->proxy_port = port;
+    c->proxy_set  = 1;
 }
 
 void rh_socket_set_proxy(const char *host, uint16_t port)
 {
-    if (!host)
-    {
-        g_proxy_set = 0;
-        return;
-    }
-    snprintf(g_proxy_host, sizeof(g_proxy_host), "%s", host);
-    g_proxy_port = port;
-    g_proxy_set  = 1;
+    rh_socket_config_set_proxy(&g_conf, host, port);
+}
+
+void rh_socket_set_thread_config(const rh_socket_config *c)
+{
+    t_conf_set = c != NULL;
+    if (c) t_conf = *c;
+}
+
+void rh_socket_get_config(rh_socket_config *out)
+{
+    *out = *conf();
 }
 
 static rh_err set_blocking(int fd, int blocking)
@@ -46,23 +66,25 @@ static rh_err set_blocking(int fd, int blocking)
 }
 
 /* recv()/send() timeout via SO_*TIMEO - also bounds SSL_read/SSL_write,
- * which sit on this same fd. No-op when g_timeout_ms <= 0. */
+ * which sit on this same fd. No-op when no timeout is set. */
 static void apply_io_timeouts(int fd)
 {
-    if (g_timeout_ms <= 0) return;
+    int timeout_ms = conf()->timeout_ms;
+    if (timeout_ms <= 0) return;
     struct timeval tv = {
-        .tv_sec  = g_timeout_ms / 1000,
-        .tv_usec = (g_timeout_ms % 1000) * 1000,
+        .tv_sec  = timeout_ms / 1000,
+        .tv_usec = (timeout_ms % 1000) * 1000,
     };
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 }
 
-/* connect() one candidate address, bounded by g_timeout_ms when > 0.
+/* connect() one candidate address, bounded by the configured timeout when > 0.
  * Returns RH_OK / RH_ERR_CONNECT / RH_ERR_TIMEOUT. */
 static rh_err connect_one(int fd, const struct sockaddr *addr, socklen_t addrlen)
 {
-    if (g_timeout_ms <= 0)
+    int timeout_ms = conf()->timeout_ms;
+    if (timeout_ms <= 0)
         return connect(fd, addr, addrlen) == 0 ? RH_OK : RH_ERR_CONNECT;
 
     if (set_blocking(fd, 0) != RH_OK) return RH_ERR_CONNECT;
@@ -78,7 +100,7 @@ static rh_err connect_one(int fd, const struct sockaddr *addr, socklen_t addrlen
     struct pollfd pfd = {.fd = fd, .events = POLLOUT, .revents = 0};
     for (;;)
     {
-        int pr = poll(&pfd, 1, g_timeout_ms);
+        int pr = poll(&pfd, 1, timeout_ms);
         if (pr < 0)
         {
             if (errno == EINTR) continue;
@@ -209,15 +231,16 @@ rh_err rh_tcp_connect(const char *host, uint16_t port, int *out_fd)
 {
     if (!host || !out_fd) return RH_ERR_INVAL;
 
-    if (!g_proxy_set)
+    const rh_socket_config *c = conf();
+    if (!c->proxy_set)
         return resolve_and_connect(host, port, out_fd);
 
     /* proxy path: connect the proxy, tunnel to the real target */
     int fd = -1;
-    rh_err e = resolve_and_connect(g_proxy_host, g_proxy_port, &fd);
+    rh_err e = resolve_and_connect(c->proxy_host, c->proxy_port, &fd);
     if (e != RH_OK)
     {
-        LOG_DEBUG("[!] failed to reach proxy %s:%u", g_proxy_host, g_proxy_port);
+        LOG_DEBUG("[!] failed to reach proxy %s:%u", c->proxy_host, c->proxy_port);
         return e;
     }
     e = proxy_connect_handshake(fd, host, port);

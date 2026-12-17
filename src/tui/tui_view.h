@@ -9,9 +9,7 @@
 #include "tui/tui_exec.h"
 #include "tui/tui_keys.h"
 #include "tui/tui_lines.h"
-
-/* Shared TUI application state. Owned by tui.c; rendered by tui_view.c. No
- * ncurses types appear here so the model stays header-clean. */
+#include "tui/tui_tabs.h"
 
 typedef enum
 {
@@ -21,11 +19,18 @@ typedef enum
     RH_SCR_HELP,
 } rh_tui_screen;
 
-typedef struct
+/* State of one tab: its own screen, config, worker and result, fully
+ * independent of the other tabs. Owned by tui.c; rendered by tui_view.c. No
+ * ncurses types appear here so the model stays header-clean. */
+typedef struct rh_tui_tab
 {
-    int rows, cols;
+    char name[RH_TUI_TAB_NAME_MAX]; /* user-given name; empty = automatic */
+    struct rh_tui_tab *next;        /* link in the closed-but-still-running list */
+
+    int rows, cols;                 /* of the area below the tab bar */
     rh_tui_screen screen;
     rh_tui_screen prev_screen;      /* screen to return to from help */
+    int help_scroll;
 
     int menu_sel;                   /* 0..RH_MODE_COUNT-1 */
 
@@ -53,14 +58,13 @@ typedef struct
      * the results screen, resent verbatim without leaving to config. */
     int editing;                    /* editor active on the REQUEST pane */
     size_t ecur;                    /* cursor as a byte offset into result.request */
-    int ed_g_pending;               /* saw a lone 'g' (for gg) in editor NAV */
-} rh_tui_app;
+} rh_tui_tab;
 
 /* Draw a box frame using ACS line chars (shared with the menu/help screens). */
 void rh_view_frame(int y, int x, int h, int w);
 
 /* Screen renderers (assume erase() already called; they do not refresh()). */
-void rh_view_draw_config(rh_tui_app *a);
-void rh_view_draw_results(rh_tui_app *a);
+void rh_view_draw_config(rh_tui_tab *a);
+void rh_view_draw_results(rh_tui_tab *a);
 
 #endif /* RAWHTTP_TUI_VIEW_H */

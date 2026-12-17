@@ -12,6 +12,7 @@
 #include "tui/tui_config.h"
 #include "tui/tui_exec.h"
 #include "tui/tui_keys.h"
+#include "tui/tui_tabs.h"
 #include "tui/tui_view.h"
 
 /* Set by the signal handler; the main loop polls it and exits cleanly so the
@@ -59,7 +60,7 @@ static const char *const g_logo[] = {
 #define RH_LOGO_ROWS ((int)(sizeof(g_logo) / sizeof(g_logo[0])))
 #define RH_LOGO_W 43
 
-static void draw_menu(rh_tui_app *a)
+static void draw_menu(rh_tui_tab *a)
 {
     const char *sub = "HTTP Client & Desync Toolkit";
     static const char *cred1 = "Author: Mohamed Emad  <3omdaughh@proton.me>";
@@ -69,7 +70,7 @@ static void draw_menu(rh_tui_app *a)
     int y = 1;
 
     /* Full ASCII logo when it fits; compact title otherwise. */
-    if (a->cols >= RH_LOGO_W + 4 && a->rows >= 22)
+    if (a->cols >= RH_LOGO_W + 4 && a->rows >= 23)
     {
         attron(A_BOLD);
         for (int i = 0; i < RH_LOGO_ROWS; i++)
@@ -98,7 +99,7 @@ static void draw_menu(rh_tui_app *a)
     for (int i = 0; i < RH_MODE_COUNT; i++)
     {
         int yy = modes_top + i;
-        if (yy >= a->rows - 3) break;
+        if (yy >= a->rows - 2) break;
         int sel = (a->menu_sel == i);
         if (sel)
         {
@@ -115,7 +116,7 @@ static void draw_menu(rh_tui_app *a)
     mvprintw(a->rows - 1, 1, "j/k Navigate   Enter Select   ? Help   q Quit");
 }
 
-static void draw_help(rh_tui_app *a)
+static void draw_help(rh_tui_tab *a)
 {
     rh_view_frame(0, 0, a->rows - 1, a->cols);
     attron(A_BOLD);
@@ -123,6 +124,17 @@ static void draw_help(rh_tui_app *a)
     attroff(A_BOLD);
 
     static const char *lines[] = {
+        "",
+        "Tabs (NAV mode, every screen):",
+        "  gn   :tabnew [NAME]      open a new tab",
+        "  gx   :tabclose   :q      close this tab (:q on the last one quits)",
+        "  gr   :tabrename [NAME]   rename this tab (empty = automatic name)",
+        "  gt   :tabnext            next tab",
+        "  gT   :tabprevious        previous tab",
+        "  3gt  :tabnext 3          go to tab 3",
+        "  q    :qa                 quit (asks first when several tabs are open)",
+        "  Each tab has its own mode, options, request and response. A '*' in",
+        "  the tab bar marks a tab whose request is still running.",
         "",
         "Modes:",
         "  Normal    protocol-aware HTTP client (GET/POST, headers, body, proxy)",
@@ -160,16 +172,19 @@ static void draw_help(rh_tui_app *a)
         "  Enter (NAV)     resend the edited request bytes verbatim",
         NULL,
     };
-    int y = 3;
-    for (int i = 0; lines[i] && y < a->rows - 2; i++, y++)
-        mvaddnstr(y, 2, lines[i], a->cols - 4);
+    int n = (int)(sizeof(lines) / sizeof(lines[0])) - 1;
+    int h = a->rows - 4;                        /* rows 2 .. rows-3 */
+    if (a->help_scroll > n - h) a->help_scroll = n - h;
+    if (a->help_scroll < 0) a->help_scroll = 0;
+    for (int i = 0; i < h && a->help_scroll + i < n; i++)
+        mvaddnstr(2 + i, 2, lines[a->help_scroll + i], a->cols - 4);
 
-    mvprintw(a->rows - 1, 1, "Esc / ? / q  return");
+    mvprintw(a->rows - 1, 1, "j/k scroll   Esc / ? / q  return");
 }
 
-static void draw_too_small(rh_tui_app *a)
+static void draw_too_small(rh_tui_tab *a)
 {
-    mvprintw(0, 0, "Terminal too small (%dx%d).", a->cols, a->rows);
+    mvprintw(0, 0, "Terminal too small (%dx%d).", a->cols, a->rows + 1);
     mvprintw(1, 0, "Need at least 40x10. Resize, or press q to quit.");
 }
 
@@ -206,7 +221,7 @@ static void cycle_choice(rh_tui_field *f, int dir)
 
 /* ---- scroll helpers ---- */
 
-static void clamp_scroll(rh_tui_app *a, int pane)
+static void clamp_scroll(rh_tui_tab *a, int pane)
 {
     pthread_mutex_lock(&a->result.lock);
     const rh_buf *b = pane == 0 ? &a->result.request : &a->result.response;
@@ -219,7 +234,7 @@ static void clamp_scroll(rh_tui_app *a, int pane)
     if (a->hscroll[pane] < 0) a->hscroll[pane] = 0;
 }
 
-static void scroll_bottom(rh_tui_app *a, int pane)
+static void scroll_bottom(rh_tui_tab *a, int pane)
 {
     pthread_mutex_lock(&a->result.lock);
     const rh_buf *b = pane == 0 ? &a->result.request : &a->result.response;
@@ -233,7 +248,7 @@ static void scroll_bottom(rh_tui_app *a, int pane)
 /* ---- per-screen input ---- */
 
 /* returns 1 to quit the app */
-static int handle_menu(rh_tui_app *a, rh_tui_action act)
+static int handle_menu(rh_tui_tab *a, rh_tui_action act)
 {
     switch (act)
     {
@@ -256,9 +271,15 @@ static int handle_menu(rh_tui_app *a, rh_tui_action act)
     return 0;
 }
 
-static void start_execution(rh_tui_app *a)
+static void start_execution(rh_tui_tab *a)
 {
     char err[256];
+    if (a->worker_active)
+    {
+        snprintf(a->errmsg, sizeof(a->errmsg),
+                 "previous request still running in this tab (gn opens another tab)");
+        return;
+    }
     if (!rh_tui_config_validate(&a->cfg, err, sizeof(err)))
     {
         snprintf(a->errmsg, sizeof(a->errmsg), "%s", err);
@@ -267,6 +288,7 @@ static void start_execution(rh_tui_app *a)
     a->errmsg[0] = '\0';
     a->scroll[0] = a->scroll[1] = 0;
     a->hscroll[0] = a->hscroll[1] = 0;
+    a->idx[0].count = a->idx[1].count = 0;   /* new bytes may have the old length */
     a->focus_pane = 0;
     if (rh_tui_exec_start(&a->result, &a->cfg, &a->worker) != 0)
     {
@@ -277,7 +299,7 @@ static void start_execution(rh_tui_app *a)
     a->screen = RH_SCR_RESULTS;
 }
 
-static int handle_config(rh_tui_app *a, rh_tui_action act, int ch)
+static int handle_config(rh_tui_tab *a, rh_tui_action act, int ch)
 {
     int nfields = (int)a->cfg.field_count;
     rh_tui_field *f = (a->cfg_focus < nfields) ? &a->cfg.fields[a->cfg_focus] : NULL;
@@ -372,7 +394,7 @@ static size_t line_end(const rh_buf *b, size_t pos)
 }
 
 /* keep the cursor's line within the request pane viewport */
-static void editor_follow_cursor(rh_tui_app *a)
+static void editor_follow_cursor(rh_tui_tab *a)
 {
     rh_lineidx_rebuild(&a->idx[0], &a->result.request);
     /* find the line containing ecur */
@@ -386,8 +408,9 @@ static void editor_follow_cursor(rh_tui_app *a)
     if (a->scroll[0] < 0) a->scroll[0] = 0;
 }
 
-/* returns 1 to quit the app (never, here); edits a->result.request */
-static int handle_editor(rh_tui_app *a, int ch)
+/* Edits a->result.request. `gg`, counts, the tab keys and `:` never get here:
+ * the main loop resolves them first through rh_tui_prefix_feed(). */
+static int handle_editor(rh_tui_tab *a, int ch)
 {
     rh_buf *b = &a->result.request;
 
@@ -419,13 +442,6 @@ static int handle_editor(rh_tui_app *a, int ch)
     }
 
     /* NAV sub-mode */
-    if (a->ed_g_pending)
-    {
-        a->ed_g_pending = 0;
-        if (ch == 'g') { a->ecur = 0; editor_follow_cursor(a); return 0; }
-        /* else fall through to handle ch normally */
-    }
-
     switch (ch)
     {
     case 27:                                       /* Esc: leave editor */
@@ -465,7 +481,6 @@ static int handle_editor(rh_tui_app *a, int ch)
     }
     case '0':                                      a->ecur = line_start(b, a->ecur); break;
     case '$':                                      a->ecur = line_end(b, a->ecur); break;
-    case 'g':                                      a->ed_g_pending = 1; break;
     case 'G':                                      a->ecur = b->len; break;
     case 'x':                                      rbuf_delete(b, a->ecur); break;
     case KEY_ENTER: case '\n': case '\r':          /* resend edited bytes */
@@ -476,6 +491,7 @@ static int handle_editor(rh_tui_app *a, int ch)
             a->editing = 0;
             a->keymode = RH_TUI_MODE_NAV;
             a->scroll[1] = 0;
+            a->idx[1].count = 0;
         }
         break;
     }
@@ -486,7 +502,7 @@ static int handle_editor(rh_tui_app *a, int ch)
     return 0;
 }
 
-static int handle_results(rh_tui_app *a, rh_tui_action act)
+static int handle_results(rh_tui_tab *a, rh_tui_action act)
 {
     int p = a->focus_pane;
     switch (act)
@@ -530,14 +546,14 @@ static int handle_results(rh_tui_app *a, rh_tui_action act)
             a->editing = 1;
             a->keymode = RH_TUI_MODE_INSERT;
             a->ecur = 0;
-            a->ed_g_pending = 0;
         }
         break;
     }
     case RH_ACT_HELP: a->prev_screen = RH_SCR_RESULTS; a->screen = RH_SCR_HELP; break;
     case RH_ACT_BACK:
-        /* return to config to tweak + rerun; wait for the worker first */
-        if (a->worker_active) { rh_tui_exec_join(a->worker); a->worker_active = 0; }
+        /* Return to config to tweak + rerun. Never wait for a running worker
+         * here: that would freeze every tab. start_execution() refuses to
+         * start a second one until it is done. */
         a->screen = RH_SCR_CONFIG;
         break;
     case RH_ACT_QUIT: return 1;
@@ -546,10 +562,309 @@ static int handle_results(rh_tui_app *a, rh_tui_action act)
     return 0;
 }
 
-static int handle_help(rh_tui_app *a, rh_tui_action act)
+static int handle_help(rh_tui_tab *a, rh_tui_action act)
 {
+    if (act == RH_ACT_DOWN) a->help_scroll++;
+    if (act == RH_ACT_UP) a->help_scroll--;      /* clamped when drawn */
+    if (act == RH_ACT_TOP) a->help_scroll = 0;
     if (act == RH_ACT_BACK || act == RH_ACT_HELP || act == RH_ACT_QUIT || act == RH_ACT_SELECT)
         a->screen = a->prev_screen;
+    return 0;
+}
+
+/* ---- tabs ---- */
+
+typedef enum
+{
+    RH_PROMPT_NONE = 0,
+    RH_PROMPT_COMMAND,      /* ':' line */
+    RH_PROMPT_RENAME,
+    RH_PROMPT_QUIT,         /* y/n */
+} rh_tui_prompt;
+
+typedef struct
+{
+    rh_tui_tab *tabs[RH_TUI_MAX_TABS];   /* heap-allocated: workers hold pointers into them */
+    int count;
+    int active;
+    rh_tui_tab *closing;                 /* closed while their worker was still running */
+
+    rh_tui_prompt prompt;                /* line editor on the bottom row */
+    char input[128];
+    size_t input_len;
+    char msg[128];                       /* one-shot message, cleared by the next key */
+} rh_tui_ws;
+
+/* The tab bar is a line taken from the top of the screen with ripoffline(), so
+ * stdscr - and every screen renderer - simply starts one row lower. */
+static WINDOW *g_tabbar;
+
+static int tabbar_init(WINDOW *w, int cols)
+{
+    (void)cols;
+    g_tabbar = w;
+    return 0;
+}
+
+static const char *tab_label(const rh_tui_tab *t)
+{
+    if (t->name[0]) return t->name;
+    return t->have_cfg ? rh_tui_mode_name(t->cfg.mode) : "new";
+}
+
+static void draw_tabbar(const rh_tui_ws *ws)
+{
+    static const char hint[] = "gn new  gx close  gr rename  gt next ";
+    if (!g_tabbar) return;
+
+    int cols = getmaxx(g_tabbar);
+    char label[RH_TUI_MAX_TABS][RH_TUI_TAB_NAME_MAX + 16];
+    int width[RH_TUI_MAX_TABS];
+    for (int i = 0; i < ws->count; i++)
+        width[i] = snprintf(label[i], sizeof(label[i]), " %d:%s%s ", i + 1, tab_label(ws->tabs[i]),
+                            ws->tabs[i]->worker_active ? "*" : "");
+
+    werase(g_tabbar);
+    /* columns 0 and cols-1 are kept for the "more tabs" markers */
+    int i = rh_tui_tabbar_first(width, ws->active, cols - 2);
+    if (i > 0) mvwaddch(g_tabbar, 0, 0, '<');
+    int x = 1;
+    for (; i < ws->count && x + width[i] <= cols - 1; i++)
+    {
+        if (i == ws->active) wattron(g_tabbar, A_REVERSE | A_BOLD);
+        mvwaddstr(g_tabbar, 0, x, label[i]);
+        if (i == ws->active) wattroff(g_tabbar, A_REVERSE | A_BOLD);
+        x += width[i];
+    }
+    if (i < ws->count) mvwaddch(g_tabbar, 0, cols - 1, '>');
+    else if (x + 2 + (int)sizeof(hint) <= cols)
+    {
+        wattron(g_tabbar, A_DIM);
+        mvwaddstr(g_tabbar, 0, cols - (int)sizeof(hint) + 1, hint);
+        wattroff(g_tabbar, A_DIM);
+    }
+    wnoutrefresh(g_tabbar);
+}
+
+/* Prompt / message line, drawn over the screen's own footer. */
+static void draw_prompt(const rh_tui_ws *ws)
+{
+    int rows, cols;
+    getmaxyx(stdscr, rows, cols);
+    if (ws->prompt == RH_PROMPT_NONE && !ws->msg[0]) return;
+
+    move(rows - 1, 0);
+    clrtoeol();
+    if (ws->prompt == RH_PROMPT_NONE)
+    {
+        attron(A_BOLD);
+        mvaddnstr(rows - 1, 1, ws->msg, cols - 2);
+        attroff(A_BOLD);
+        return;
+    }
+    if (ws->prompt == RH_PROMPT_QUIT)
+    {
+        mvprintw(rows - 1, 1, "Quit and discard %d tabs? (y/n)", ws->count);
+        return;
+    }
+    const char *lead = ws->prompt == RH_PROMPT_COMMAND ? ":" : "Rename tab: ";
+    mvaddstr(rows - 1, 0, lead);
+    /* keep the end of a long line visible */
+    int room = cols - (int)strlen(lead) - 2;
+    size_t from = ws->input_len > (size_t)room ? ws->input_len - (size_t)room : 0;
+    addstr(ws->input + from);
+    addch(' ' | A_REVERSE);
+}
+
+static void tab_free(rh_tui_tab *t)
+{
+    if (t->worker_active) rh_tui_exec_join(t->worker);
+    rh_lineidx_free(&t->idx[0]);
+    rh_lineidx_free(&t->idx[1]);
+    rh_tui_result_free(&t->result);
+    free(t);
+}
+
+/* Opens a tab right after the active one and switches to it. 0 on success. */
+static int tab_new(rh_tui_ws *ws, const char *name)
+{
+    if (ws->count == RH_TUI_MAX_TABS)
+    {
+        snprintf(ws->msg, sizeof(ws->msg), "too many tabs (max %d)", RH_TUI_MAX_TABS);
+        return -1;
+    }
+    rh_tui_tab *t = calloc(1, sizeof(*t));
+    if (!t || rh_tui_result_init(&t->result) != 0)
+    {
+        free(t);
+        snprintf(ws->msg, sizeof(ws->msg), "out of memory");
+        return -1;
+    }
+    t->screen = RH_SCR_MENU;
+    t->split_pct = 50;
+    t->keymode = RH_TUI_MODE_NAV;
+    rh_tui_tab_name_clean(t->name, name);
+
+    int at = ws->count ? ws->active + 1 : 0;
+    memmove(&ws->tabs[at + 1], &ws->tabs[at], (size_t)(ws->count - at) * sizeof(ws->tabs[0]));
+    ws->tabs[at] = t;
+    ws->count++;
+    ws->active = at;
+    return 0;
+}
+
+static void tab_close(rh_tui_ws *ws)
+{
+    if (ws->count == 1)
+    {
+        snprintf(ws->msg, sizeof(ws->msg), "cannot close the last tab (q quits)");
+        return;
+    }
+    rh_tui_tab *t = ws->tabs[ws->active];
+    ws->count--;
+    memmove(&ws->tabs[ws->active], &ws->tabs[ws->active + 1],
+            (size_t)(ws->count - ws->active) * sizeof(ws->tabs[0]));
+    if (ws->active == ws->count) ws->active--;
+
+    if (t->worker_active)
+    {
+        t->next = ws->closing;      /* its worker still writes into it */
+        ws->closing = t;
+    }
+    else tab_free(t);
+}
+
+static void tab_goto(rh_tui_ws *ws, int n)      /* 1-based */
+{
+    if (n >= 1 && n <= ws->count) ws->active = n - 1;
+    else snprintf(ws->msg, sizeof(ws->msg), "no tab %d", n);
+}
+
+static void prompt_open(rh_tui_ws *ws, rh_tui_prompt p, const char *initial)
+{
+    ws->prompt = p;
+    snprintf(ws->input, sizeof(ws->input), "%s", initial);
+    ws->input_len = strlen(ws->input);
+}
+
+/* returns 1 to quit the app */
+static int run_command(rh_tui_ws *ws, const char *line)
+{
+    rh_tui_tab *t = ws->tabs[ws->active];
+    rh_tui_cmd c = rh_tui_cmd_parse(line);
+    switch (c.id)
+    {
+    case RH_CMD_EMPTY:      break;
+    case RH_CMD_UNKNOWN:    snprintf(ws->msg, sizeof(ws->msg), "not a command: %.100s", line); break;
+    case RH_CMD_TAB_NEW:    tab_new(ws, c.arg); break;
+    case RH_CMD_TAB_CLOSE:  tab_close(ws); break;
+    case RH_CMD_TAB_RENAME: rh_tui_tab_name_clean(t->name, c.arg); break;
+    case RH_CMD_TAB_NEXT:
+        if (c.num) tab_goto(ws, c.num);
+        else ws->active = (ws->active + 1) % ws->count;
+        break;
+    case RH_CMD_TAB_PREV:   ws->active = (ws->active + ws->count - 1) % ws->count; break;
+    case RH_CMD_QUIT:
+        if (ws->count == 1) return 1;
+        tab_close(ws);
+        break;
+    case RH_CMD_QUIT_ALL:   return 1;
+    case RH_CMD_HELP:
+        if (t->screen != RH_SCR_HELP) t->prev_screen = t->screen;
+        t->screen = RH_SCR_HELP;
+        break;
+    }
+    return 0;
+}
+
+/* Keys while a prompt is open. Returns 1 to quit the app. */
+static int handle_prompt(rh_tui_ws *ws, int key)
+{
+    rh_tui_prompt p = ws->prompt;
+    if (p == RH_PROMPT_QUIT)
+    {
+        ws->prompt = RH_PROMPT_NONE;
+        return key == 'y' || key == 'Y';
+    }
+
+    switch (key)
+    {
+    case RH_TUI_K_ESC: ws->prompt = RH_PROMPT_NONE; break;
+    case RH_TUI_K_BACKSPACE:
+        if (ws->input_len) ws->input[--ws->input_len] = '\0';
+        else if (p == RH_PROMPT_COMMAND) ws->prompt = RH_PROMPT_NONE;   /* as in Vim */
+        break;
+    case 0x15:                                  /* Ctrl+u: clear the line */
+        ws->input_len = 0;
+        ws->input[0] = '\0';
+        break;
+    case RH_TUI_K_ENTER:
+        ws->prompt = RH_PROMPT_NONE;
+        if (p == RH_PROMPT_COMMAND) return run_command(ws, ws->input);
+        rh_tui_tab_name_clean(ws->tabs[ws->active]->name, ws->input);
+        break;
+    default:
+        if (key >= 0x20 && key < 0x7f && ws->input_len + 1 < sizeof(ws->input))
+        {
+            ws->input[ws->input_len++] = (char)key;
+            ws->input[ws->input_len] = '\0';
+        }
+        break;
+    }
+    return 0;
+}
+
+/* Tab/command actions, valid on every screen. Returns 1 if `act` was one. */
+static int handle_tab_action(rh_tui_ws *ws, rh_tui_action act, int n)
+{
+    switch (act)
+    {
+    case RH_ACT_TAB_NEXT:   ws->active = (ws->active + 1) % ws->count; return 1;
+    case RH_ACT_TAB_PREV:   ws->active = (ws->active + ws->count - 1) % ws->count; return 1;
+    case RH_ACT_TAB_GOTO:   tab_goto(ws, n); return 1;
+    case RH_ACT_TAB_NEW:    tab_new(ws, ""); return 1;
+    case RH_ACT_TAB_CLOSE:  tab_close(ws); return 1;
+    case RH_ACT_TAB_RENAME: prompt_open(ws, RH_PROMPT_RENAME, ws->tabs[ws->active]->name); return 1;
+    case RH_ACT_COMMAND:    prompt_open(ws, RH_PROMPT_COMMAND, ""); return 1;
+    default:                return 0;
+    }
+}
+
+/* Joins the tab's worker if it has finished. */
+static void tab_poll(rh_tui_tab *t)
+{
+    if (!t->worker_active) return;
+    pthread_mutex_lock(&t->result.lock);
+    int done = t->result.done;
+    pthread_mutex_unlock(&t->result.lock);
+    if (!done) return;
+    rh_tui_exec_join(t->worker);
+    t->worker_active = 0;
+    t->errmsg[0] = '\0';     /* drop a "still running" refusal */
+}
+
+static void poll_workers(rh_tui_ws *ws)
+{
+    for (int i = 0; i < ws->count; i++) tab_poll(ws->tabs[i]);
+    for (rh_tui_tab **pp = &ws->closing; *pp; )
+    {
+        rh_tui_tab *t = *pp;
+        tab_poll(t);
+        if (t->worker_active) { pp = &t->next; continue; }
+        *pp = t->next;
+        tab_free(t);
+    }
+}
+
+static int handle_screen(rh_tui_tab *t, rh_tui_action act, int ch)
+{
+    switch (t->screen)
+    {
+    case RH_SCR_MENU:    return handle_menu(t, act);
+    case RH_SCR_CONFIG:  return handle_config(t, act, ch);
+    case RH_SCR_RESULTS: return handle_results(t, act);
+    case RH_SCR_HELP:    return handle_help(t, act);
+    }
     return 0;
 }
 
@@ -568,7 +883,21 @@ int rh_tui_run(void)
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
 
-    if (!initscr()) { fprintf(stderr, "[!] failed to initialize ncurses\n"); return 1; }
+    rh_tui_ws ws;
+    memset(&ws, 0, sizeof(ws));
+    if (tab_new(&ws, "") != 0)
+    {
+        fprintf(stderr, "[!] out of memory\n");
+        return 1;
+    }
+
+    ripoffline(1, tabbar_init);
+    if (!initscr())
+    {
+        tab_free(ws.tabs[0]);
+        fprintf(stderr, "[!] failed to initialize ncurses\n");
+        return 1;
+    }
     cbreak();
     noecho();
     keypad(stdscr, TRUE);
@@ -576,83 +905,93 @@ int rh_tui_run(void)
     set_escdelay(25);
     timeout(150);   /* non-blocking-ish: wakes to refresh spinner / live log */
 
-    rh_tui_app app;
-    memset(&app, 0, sizeof(app));
-    if (rh_tui_result_init(&app.result) != 0)
-    {
-        endwin();
-        fprintf(stderr, "[!] out of memory\n");
-        return 1;
-    }
-    app.screen = RH_SCR_MENU;
-    app.split_pct = 50;
-    app.keymode = RH_TUI_MODE_NAV;
-    rh_tui_keystate_reset(&app.ks);
-
     int quit = 0;
     while (!quit && !g_sigexit)
     {
-        getmaxyx(stdscr, app.rows, app.cols);
+        poll_workers(&ws);
+
+        rh_tui_tab *t = ws.tabs[ws.active];
+        getmaxyx(stdscr, t->rows, t->cols);
 
         erase();
-        if (app.rows < 10 || app.cols < 40)
+        if (t->rows < 9 || t->cols < 40)        /* 10 with the tab bar */
         {
-            draw_too_small(&app);
+            draw_too_small(t);
         }
         else
         {
-            switch (app.screen)
+            switch (t->screen)
             {
-            case RH_SCR_MENU:    draw_menu(&app); break;
-            case RH_SCR_CONFIG:  rh_view_draw_config(&app); break;
-            case RH_SCR_RESULTS: rh_view_draw_results(&app); break;
-            case RH_SCR_HELP:    draw_help(&app); break;
+            case RH_SCR_MENU:    draw_menu(t); break;
+            case RH_SCR_CONFIG:  rh_view_draw_config(t); break;
+            case RH_SCR_RESULTS: rh_view_draw_results(t); break;
+            case RH_SCR_HELP:    draw_help(t); break;
             }
         }
-        refresh();
-
-        /* poll worker completion */
-        if (app.worker_active)
-        {
-            pthread_mutex_lock(&app.result.lock);
-            int done = app.result.done;
-            pthread_mutex_unlock(&app.result.lock);
-            if (done) { rh_tui_exec_join(app.worker); app.worker_active = 0; }
-        }
+        draw_prompt(&ws);
+        wnoutrefresh(stdscr);
+        draw_tabbar(&ws);
+        doupdate();
 
         int ch = getch();
-        if (ch == ERR) continue;         /* timeout tick: just redraw */
+        if (ch == ERR || ch == KEY_RESIZE) continue;    /* just redraw */
+        int key = map_key(ch);
+        ws.msg[0] = '\0';
 
-        /* Request-window editor consumes raw keys directly, so Vim editing
-         * never collides with the global navigation machine. */
-        if (app.screen == RH_SCR_RESULTS && app.editing)
+        if (ws.prompt != RH_PROMPT_NONE)
         {
-            if (ch != KEY_RESIZE) quit = handle_editor(&app, ch);
+            quit = handle_prompt(&ws, key);
             continue;
         }
 
-        int key = map_key(ch);
-        if (key == RH_TUI_K_RESIZE) continue;
-
+        rh_tui_action act;
         int out_ch = 0;
-        rh_tui_action act = rh_tui_key_feed(&app.ks, app.keymode, key, &out_ch);
-        if (act == RH_ACT_NONE) continue;  /* pending sequence / ignored */
 
-        switch (app.screen)
+        /* Request-window editor consumes raw keys directly, so Vim editing
+         * never collides with the global navigation machine. Only the shared
+         * prefix keys (gg, tabs, `:`) are resolved first, in its NAV mode. */
+        if (t->screen == RH_SCR_RESULTS && t->editing)
         {
-        case RH_SCR_MENU:    quit = handle_menu(&app, act); break;
-        case RH_SCR_CONFIG:  quit = handle_config(&app, act, out_ch); break;
-        case RH_SCR_RESULTS: quit = handle_results(&app, act); break;
-        case RH_SCR_HELP:    quit = handle_help(&app, act); break;
+            if (t->keymode == RH_TUI_MODE_NAV && rh_tui_prefix_feed(&t->ks, key, &act, &out_ch))
+            {
+                if (act == RH_ACT_TOP) { t->ecur = 0; editor_follow_cursor(t); }
+                else handle_tab_action(&ws, act, out_ch);
+            }
+            else handle_editor(t, ch);
+            continue;
+        }
+
+        act = rh_tui_key_feed(&t->ks, t->keymode, key, &out_ch);
+        if (act == RH_ACT_NONE) continue;  /* pending sequence / ignored */
+        if (handle_tab_action(&ws, act, out_ch)) continue;
+
+        if (handle_screen(t, act, out_ch))
+        {
+            /* a stray `q` must not throw away a whole set of tabs */
+            if (ws.count > 1) prompt_open(&ws, RH_PROMPT_QUIT, "");
+            else quit = 1;
         }
     }
 
     /* Restore the terminal FIRST, so even if a network worker is still running
-     * the user gets a usable terminal immediately; then join + free. */
+     * the user gets a usable terminal immediately; then join + free. Ctrl+C
+     * gets its default action back so a stalled target can't hold us here. */
     endwin();
-    if (app.worker_active) rh_tui_exec_join(app.worker);
-    rh_lineidx_free(&app.idx[0]);
-    rh_lineidx_free(&app.idx[1]);
-    rh_tui_result_free(&app.result);
+    signal(SIGINT, SIG_DFL);
+    signal(SIGTERM, SIG_DFL);
+
+    int running = 0;
+    for (int i = 0; i < ws.count; i++) running += ws.tabs[i]->worker_active;
+    for (rh_tui_tab *t = ws.closing; t; t = t->next) running++;
+    if (running)
+        fprintf(stderr, "[*] waiting for %d in-flight request(s); Ctrl+C to abort\n", running);
+
+    for (int i = 0; i < ws.count; i++) tab_free(ws.tabs[i]);
+    while (ws.closing)
+    {
+        rh_tui_tab *t = ws.closing;
+        ws.closing = t->next;
+        tab_free(t);
+    }
     return 0;
 }

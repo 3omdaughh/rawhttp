@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "rawhttp_/buf.h"
+#include "rawhttp_/socket.h"
 #include "tui/tui_config.h"
 
 /*
@@ -45,6 +46,7 @@ typedef struct
     uint16_t resend_port;
     int      resend_tls;
     int      resend_insecure;
+    rh_socket_config net;  /* timeout/proxy of the last run; reused by resend */
 } rh_tui_result;
 
 /* Zero/one-time init and teardown of the shared result object. */
