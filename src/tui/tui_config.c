@@ -19,11 +19,11 @@ static const char *mode_names[RH_MODE_COUNT] = {
 static const char *mode_descs[RH_MODE_COUNT] = {
     "Protocol-aware GET/POST with headers, body, proxy and output formats",
     "Send a file's bytes verbatim to host:port - zero normalization",
-    "Generate and send a CL.TE/TE.CL/CL.CL/TE.TE desync payload",
+    "Generate and send a CL.TE/TE.CL/CL.CL/TE.TE/0.CL/CL.0 desync payload",
     "Replay a mutation corpus against a template, diff vs baseline",
     "Fetch many URLs concurrently, one result line each",
     "Send one HTTP/2 request on stream 1, decode the response (ALPN h2 / h2c)",
-    "HTTP/2 -> HTTP/1.1 downgrade desync (H2.CL / H2.TE / H2.CRLF)",
+    "HTTP/2 -> HTTP/1.1 downgrade desync (H2.CL / H2.TE / H2.CRLF value or name)",
 };
 
 const char *rh_tui_mode_name(rh_tui_mode_id m)
@@ -114,6 +114,8 @@ static void init_smuggle(rh_tui_config *c)
     f->choices = choices_obfs; f->choice = 0; f->hint = "te.te only";
     f = push(c, RH_F_PROBE, "Probe", RH_FLD_TOGGLE);
     f->hint = "follow-up GET on same connection (--probe)";
+    f = push(c, RH_F_PROBEPATH, "Probe path", RH_FLD_TEXT); set_text(f, "/rawhttp-probe");
+    f->hint = "follow-up GET path; set / for CL.0/0.CL to read the smuggled response";
     f = push(c, RH_F_TLS, "TLS", RH_FLD_TOGGLE);
     f = push(c, RH_F_INSECURE, "Skip TLS verify", RH_FLD_TOGGLE);
     f = push(c, RH_F_TIMING, "Timing", RH_FLD_TOGGLE);
@@ -189,7 +191,7 @@ static void init_h2smuggle(rh_tui_config *c)
     f = push(c, RH_F_CL1, "CL override", RH_FLD_NUMBER);
     f->hint = "cl only; blank = body_len-1";
     f = push(c, RH_F_METHOD, "Method", RH_FLD_TEXT);
-    f->hint = "blank = POST (cl/te) or GET (crlf)";
+    f->hint = "blank = POST (cl/te) or GET (crlf/crlfn); set HEAD for tunnelling";
     f = push(c, RH_F_H2C, "Cleartext h2c", RH_FLD_TOGGLE); f->hint = "--h2c";
     f = push(c, RH_F_INSECURE, "Skip TLS verify", RH_FLD_TOGGLE);
     f = push(c, RH_F_TIMING, "Timing", RH_FLD_TOGGLE);

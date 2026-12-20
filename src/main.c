@@ -140,6 +140,9 @@ static void print_usage(const char *argv0)
             "       --probe             send a plain follow-up GET on the same connection after the \n"
             "                           payload - a wrong-looking response to it is what actually\n"
             "                           confirms a desync happend\n"
+            "       --probe-path PATH   path for the follow-up GET (implies --probe; default\n"
+            "                           /rawhttp-probe). Set to a real path like / for CL.0/0.CL,\n"
+            "                           where the smuggled request's response is delivered to it\n"
             "\n"
             "HTTP/2 client - sends one H2 request on stream 1, decodes the response:\n"
             "       --h2                general HTTP/2 client (uses -X/-H/-d/--path/--smuggle-host)\n"
@@ -303,42 +306,6 @@ static int send_and_report(const char *host, uint16_t port, int use_tls, int ins
     return 0;
 }
 
-/*
- * Builds a plain unambiguous GET request to use as the "probe" second request in --smuggle
- * --probe: a distinctive path makes it easy to recognize in the combained response whether
- *  it got a normal reply or something that looks like a desynced/mismatched one instead
- * */
-
-static rh_err build_probe_request(const char *host_header, rh_buf *out)
-{
-    rh_err e = rh_buf_init(out, 0);
-    if (e != RH_OK) return e;
-
-    static const char prefix[] = "GET /rawhttp-probe HTTP/1.1\r\nHost: ";
-    static const char suffix[] = "\r\nConnection: close\r\n\r\n";
-
-    e = rh_buf_append(out, prefix, sizeof(prefix)-1);
-    if (e  != RH_OK)
-    {
-        rh_buf_free(out);
-        return e;
-    }
-    e = rh_buf_append(out, host_header, strlen(host_header));
-    if (e  != RH_OK)
-    {
-        rh_buf_free(out);
-        return e;
-    }
-    e = rh_buf_append(out, suffix, sizeof(suffix)-1);
-    if (e  != RH_OK)
-    {
-        rh_buf_free(out);
-        return e;
-    }
-
-    return RH_OK;
-}
-
 static int run_raw_mode(const char *raw_file, const char *raw_file2, const char *target,
                 int convert_crlf, int use_tls, int insecure, int show_timing)
 {
@@ -413,7 +380,7 @@ static int run_raw_mode(const char *raw_file, const char *raw_file2, const char 
 static int run_smuggle_mode(const char *technique_name, const char *target,
                     const char *path, const char *smuggle_host, const char *smuggled,
                     long cl1, long cl2, const char *te_obfs_name,
-                    int probe, int use_tls, int insecure, int show_timing)
+                    int probe, const char *probe_path, int use_tls, int insecure, int show_timing)
 {
     if (!target)
     {
@@ -469,7 +436,7 @@ static int run_smuggle_mode(const char *technique_name, const char *target,
     int have_probe = 0;
     if (probe)
     {
-        err = build_probe_request(host_header, &probe_req);
+        err = rh_smuggle_build_probe(host_header, probe_path, &probe_req);
         if (err != RH_OK)
         {
             fprintf(stderr, "[!] error: failed to build probe request: %s\n", rh_strerror(err));
@@ -1116,6 +1083,7 @@ signed main(int argc, char** argv)
     long cl2                            = -1;
     const char *te_obfs_name            = NULL;
     int probe                           = 0;
+    const char *probe_path              = NULL;   /* --probe-path: follow-up GET path (default /rawhttp-probe) */
     int show_timing                     = 0;
 
     int h2_client                       = 0;      /* --h2: general HTTP/2 client */
@@ -1252,6 +1220,12 @@ signed main(int argc, char** argv)
             te_obfs_name = argv[++i];
         }
         else if (strcmp(argv[i], "--probe") == 0) probe = 1;
+        else if (strcmp(argv[i], "--probe-path") == 0)
+        {
+            if (i + 1 >= argc) { fprintf(stderr, "[!] error: --probe-path needs a value\n"); return 2; }
+            probe_path = argv[++i];
+            probe = 1;   /* specifying a path implies --probe */
+        }
         else if (strcmp(argv[i], "--h2") == 0) h2_client = 1;
         else if (strcmp(argv[i], "--h2c") == 0) h2c = 1;
         else if (strcmp(argv[i], "--h2smuggle") == 0)
@@ -1483,7 +1457,7 @@ signed main(int argc, char** argv)
         free(headers);
         if (have_data_file_buf) rh_buf_free(&data_file_buf);
         return run_smuggle_mode(smuggle_technique, target, smuggle_path, smuggle_host,
-                smuggled, cl1, cl2, te_obfs_name, probe, use_tls, insecure, show_timing);
+                smuggled, cl1, cl2, te_obfs_name, probe, probe_path, use_tls, insecure, show_timing);
     }
 
     if (fuzz_file)

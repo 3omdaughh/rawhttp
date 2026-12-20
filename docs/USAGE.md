@@ -197,6 +197,7 @@ Generates a request-smuggling payload and sends it like raw mode. See
 | `--cl2 N` | Override CL.CL's second `Content-Length`. | technique default |
 | `--te-obfs NAME` | TE.TE only: which TE-header obfuscation to send — `dupe`, `space-colon`, `tab`, `leading-space`, `vert-tab`, `bad-value`, `nl`, or `cr`. | `dupe` |
 | `--probe` | After the payload, send a plain follow-up `GET /rawhttp-probe` on the **same connection**. A wrong-looking response to the probe is what actually confirms a desync. | off |
+| `--probe-path PATH` | Path for the follow-up GET (implies `--probe`). Default `/rawhttp-probe`. For **CL.0 / 0.CL** set it to a real path like `/`: the smuggled request's response is delivered to this follow-up, so you read it directly (e.g. smuggle `GET /admin`, probe `/`, read the admin page). | `/rawhttp-probe` |
 
 ### Examples
 

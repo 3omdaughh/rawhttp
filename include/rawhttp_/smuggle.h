@@ -79,4 +79,13 @@ rh_err rh_smuggle_build(rh_smuggle_technique technique, const char *host_header,
                         const char *smuggled, long cl1_override, long cl2_override,
                         rh_te_obfs obfs, rh_buf *out);
 
+/*
+ * Builds the plain follow-up ("probe") request sent on the same connection after a --smuggle
+ * payload: `GET <probe_path> HTTP/1.1\r\nHost: <host_header>\r\nConnection: close\r\n\r\n`.
+ * The probe's response is what reveals a desync. For CL.0/0.CL the smuggled request's own
+ * response is delivered to this follow-up, so the path must be a real one (e.g. "/"), not the
+ * default marker. Pass NULL/empty for probe_path to use the "/rawhttp-probe" marker default.
+ */
+rh_err rh_smuggle_build_probe(const char *host_header, const char *probe_path, rh_buf *out);
+
 #endif /* RAWHTTP_SMUGGLE_H */

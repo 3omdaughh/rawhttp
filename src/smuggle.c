@@ -341,5 +341,21 @@ rh_err rh_smuggle_build(rh_smuggle_technique technique, const char *host_header,
     return e;
 }
 
+rh_err rh_smuggle_build_probe(const char *host_header, const char *probe_path, rh_buf *out)
+{
+    if (!host_header || !out) return RH_ERR_INVAL;
+    const char *path = (probe_path && *probe_path) ? probe_path : "/rawhttp-probe";
+
+    rh_err e = rh_buf_init(out, 0);
+    if (e != RH_OK) return e;
+
+    RH_APPEND_LIT(out, "GET ");
+    RH_APPEND_STR(out, path);
+    RH_APPEND_LIT(out, " HTTP/1.1\r\nHost: ");
+    RH_APPEND_STR(out, host_header);
+    RH_APPEND_LIT(out, "\r\nConnection: close\r\n\r\n");
+    return RH_OK;
+}
+
 #undef RH_APPEND_LIT
 #undef RH_APPEND_STR

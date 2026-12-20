@@ -299,12 +299,9 @@ static void run_raw_or_smuggle(rh_tui_result *r, const rh_tui_config *c, int is_
 
         if (cfg_toggle(c, RH_F_PROBE))
         {
-            rh_buf_init(&payload2, 0);
-            static const char pre[] = "GET /rawhttp-probe HTTP/1.1\r\nHost: ";
-            static const char suf[] = "\r\nConnection: close\r\n\r\n";
-            rh_buf_append(&payload2, pre, sizeof(pre) - 1);
-            rh_buf_append(&payload2, host_header, strlen(host_header));
-            rh_buf_append(&payload2, suf, sizeof(suf) - 1);
+            const char *ppath = cfg_str(c, RH_F_PROBEPATH);
+            if (rh_smuggle_build_probe(host_header, ppath, &payload2) != RH_OK)
+            { free(host); rh_buf_free(&payload); fail(r, "failed to build probe request"); return; }
             have_p2 = 1;
         }
     }
