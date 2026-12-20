@@ -3,7 +3,7 @@
 A low-level, memory-safe raw-socket HTTP client written in C, built for HTTP
 request smuggling / desync research. No libcurl, no normalization — `rawhttp`
 writes exactly the bytes you give it, which is what makes CL.TE, TE.CL,
-CL.CL, TE.TE, and 0.CL desync payloads possible in the first place.
+CL.CL, TE.TE, 0.CL, and CL.0 desync payloads possible in the first place.
 
 ```
 $ ./rawhttp --smuggle cl.te --target victim.lab:80 --probe
@@ -21,7 +21,7 @@ HTTP/1.1 200 OK
 - **[docs/USAGE.md](docs/USAGE.md)** — full, example-driven guide to every
   mode and flag. Start here.
 - **[docs/SMUGGLING.md](docs/SMUGGLING.md)** — CL.TE / TE.CL / CL.CL / TE.TE /
-  0.CL theory, payload anatomy, and how to confirm a desync.
+  0.CL / CL.0 theory, payload anatomy, and how to confirm a desync.
 - **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — module map, request
   lifecycle, and the design decisions behind the non-obvious parts.
 
@@ -31,13 +31,14 @@ HTTP/1.1 200 OK
   HTTP/1.1 client (chunked/Content-Length aware, TLS with verification on).
 - **Raw** — `--raw FILE --target host:port`: sends FILE's bytes verbatim,
   zero normalization. `--raw2` sends a second payload on the same connection.
-- **Smuggle** — `--smuggle cl.te|te.cl|cl.cl|te.te|0.cl --target host:port`:
+- **Smuggle** — `--smuggle cl.te|te.cl|cl.cl|te.te|0.cl|cl.0 --target host:port`:
   generates and sends a desync payload. For `te.te`, `--te-obfs NAME` picks
   the TE-header obfuscation to try. `0.cl` emits a plain POST whose body the
   front-end ignores (length 0) but the back-end reads per `Content-Length`;
   a `--cl1` larger than the body turns it into the timing-based 0.CL probe.
-  `--probe` fires a follow-up on the same connection to confirm a desync
-  happened.
+  `cl.0` is the mirror (front-end forwards the body, back-end ignores it and
+  runs the body as a standalone request). `--probe` fires a follow-up on the
+  same connection to confirm a desync happened.
 - **HTTP/2** — `--h2 --target host:port`: a general HTTP/2 client that sends
   one request on stream 1 (TLS + ALPN `h2` by default, `--h2c` for cleartext
   prior-knowledge) and decodes the response. Like the rest of the tool it does

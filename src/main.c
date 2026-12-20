@@ -127,8 +127,8 @@ static void print_usage(const char *argv0)
             "       --crlf              convert lone '\\n' to \"\\r\\n\" before sending (existing \\r\\n untouched)\n"
             "       --tls               use TLS for the raw connection\n"
             "\n"
-            "smuggling helper - generates and sends a CL.TE/TE.CL/CL.CL/TE.TE payload:\n"
-            "       --smuggle TECH      cl.te | te.cl | cl.cl | te.te | 0.cl\n"
+            "smuggling helper - generates and sends a CL.TE/TE.CL/CL.CL/TE.TE/0.CL/CL.0 payload:\n"
+            "       --smuggle TECH      cl.te | te.cl | cl.cl | te.te | 0.cl | cl.0\n"
             "       --target host:port  where to connect (required with --smuggle)\n"
             "       --path PATH         request path (default: /)\n"
             "       --smuggle-host H    Host header value (default: the --target host)\n"
@@ -425,7 +425,7 @@ static int run_smuggle_mode(const char *technique_name, const char *target,
     rh_err err = rh_smuggle_parse_technique(technique_name, &technique);
     if (err != RH_OK)
     {
-        fprintf(stderr, "[!] error: unknown --smuggle technique '%s' (want cl.te, te.cl, cl.cl, te.te, 0.cl)\n", technique_name);
+        fprintf(stderr, "[!] error: unknown --smuggle technique '%s' (want cl.te, te.cl, cl.cl, te.te, 0.cl, cl.0)\n", technique_name);
         return 1;
     }
 

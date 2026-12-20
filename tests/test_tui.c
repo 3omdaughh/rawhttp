@@ -373,7 +373,7 @@ static void test_config_modes(void)
     rh_tui_config_init(&c, RH_MODE_SMUGGLE);
     const rh_tui_field *tech = rh_tui_config_find_c(&c, RH_F_TECH);
     assert(tech && tech->kind == RH_FLD_CHOICE);
-    assert(rh_tui_field_choice_count(tech) == 5);     /* cl.te te.cl cl.cl te.te 0.cl */
+    assert(rh_tui_field_choice_count(tech) == 6);     /* cl.te te.cl cl.cl te.te 0.cl cl.0 */
     const rh_tui_field *path = rh_tui_config_find_c(&c, RH_F_PATH);
     assert(path && strcmp(path->value, "/") == 0);    /* CLI default preserved */
 
