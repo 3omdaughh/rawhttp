@@ -373,7 +373,7 @@ static void test_config_modes(void)
     rh_tui_config_init(&c, RH_MODE_SMUGGLE);
     const rh_tui_field *tech = rh_tui_config_find_c(&c, RH_F_TECH);
     assert(tech && tech->kind == RH_FLD_CHOICE);
-    assert(rh_tui_field_choice_count(tech) == 4);     /* cl.te te.cl cl.cl te.te */
+    assert(rh_tui_field_choice_count(tech) == 5);     /* cl.te te.cl cl.cl te.te 0.cl */
     const rh_tui_field *path = rh_tui_config_find_c(&c, RH_F_PATH);
     assert(path && strcmp(path->value, "/") == 0);    /* CLI default preserved */
 
@@ -384,11 +384,11 @@ static void test_config_modes(void)
     const rh_tui_field *h2path = rh_tui_config_find_c(&c, RH_F_PATH);
     assert(h2path && strcmp(h2path->value, "/") == 0);
 
-    /* H2 smuggle: a 3-choice technique (cl|te|crlf) and a default smuggled payload */
+    /* H2 smuggle: a 4-choice technique (cl|te|crlf|crlfn) and a default smuggled payload */
     rh_tui_config_init(&c, RH_MODE_H2SMUGGLE);
     const rh_tui_field *h2tech = rh_tui_config_find_c(&c, RH_F_H2TECH);
     assert(h2tech && h2tech->kind == RH_FLD_CHOICE);
-    assert(rh_tui_field_choice_count(h2tech) == 3);
+    assert(rh_tui_field_choice_count(h2tech) == 4);
     const rh_tui_field *sm = rh_tui_config_find_c(&c, RH_F_SMUGGLED);
     assert(sm && sm->required && strcmp(sm->value, "SMUGGLED") == 0);
     printf("test_config_modes passed\n");

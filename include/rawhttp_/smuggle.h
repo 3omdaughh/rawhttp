@@ -10,6 +10,7 @@ typedef enum
     RH_SMUGGLE_TE_CL, /* front-end trusts Transfer-Encoding, back-end trusts Content-Length */
     RH_SMUGGLE_CL_CL, /* front-end trusts Content-Length, back-end trusts Content-Length */
     RH_SMUGGLE_TE_TE, /* both trust Transfer-Encoding, but one is fooled by an obfuscated TE header */
+    RH_SMUGGLE_0_CL,  /* front-end sees a 0-length body, back-end trusts Content-Length */
 } rh_smuggle_technique;
 
 /*
@@ -37,7 +38,7 @@ typedef enum
     RH_TE_OBFS_CR_VALUE,      /* bare CR embedded in the value:    Transfer-Encoding:\rchunked  */
 } rh_te_obfs;
 
-/* Parses "cl.te" | "te.cl" | "cl.cl" | "te.te", case-insensitive. */
+/* Parses "cl.te" | "te.cl" | "cl.cl" | "te.te" | "0.cl", case-insensitive. */
 
 rh_err rh_smuggle_parse_technique(const char *name, rh_smuggle_technique *out);
 
@@ -65,7 +66,7 @@ rh_err rh_smuggle_parse_obfs(const char *name, rh_te_obfs *out);
  *  either to use the auto computed value.
  *
  *  cl1_override applies  to:
- *      - CL_TE / TE_CL / TE_TE: the request's single Content-Length header
+ *      - CL_TE / TE_CL / TE_TE / 0_CL: the request's single Content-Length header
  *      - CL_CL: the FIRST Content-Length header
  *  cl2_override applies only to CL_CL's SECOND Content-Length header (ignored for the others).
  *

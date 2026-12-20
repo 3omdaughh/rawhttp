@@ -7,7 +7,7 @@
 /* --- choice tables (match the CLI's accepted values verbatim) --- */
 static const char *const choices_output[]  = { "raw", "pretty", "json", NULL };
 static const char *const choices_scanout[] = { "raw", "json", NULL };
-static const char *const choices_tech[]    = { "cl.te", "te.cl", "cl.cl", "te.te", NULL };
+static const char *const choices_tech[]    = { "cl.te", "te.cl", "cl.cl", "te.te", "0.cl", NULL };
 static const char *const choices_obfs[]    = { "dupe", "space-colon", "tab", "leading-space",
                                                "vert-tab", "bad-value", "nl", "cr", NULL };
 static const char *const choices_h2tech[]  = { "cl", "te", "crlf", "crlfn", NULL };

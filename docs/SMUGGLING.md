@@ -36,11 +36,11 @@ away.
 
 ---
 
-## The three techniques
+## The techniques
 
-rawhttp generates three classic shapes. In each, **CL** = the server that
-honors `Content-Length`, **TE** = the server that honors `Transfer-Encoding`;
-the name is `front.back`.
+rawhttp generates several classic shapes. In each, **CL** = the server that
+honors `Content-Length`, **TE** = the server that honors `Transfer-Encoding`,
+**0** = the server that sees no body at all; the name is `front.back`.
 
 ### CL.TE — front-end uses Content-Length, back-end uses Transfer-Encoding
 
@@ -178,6 +178,39 @@ recommended try order):
 Default `--cl1` is the same as TE.CL (just enough to consume the `{hex_len}\r\n`
 chunk-size line); override with `--cl1` for boundary testing.
 
+### 0.CL — front-end sees no body, back-end uses Content-Length
+
+The mirror image of CL.0. The front-end concludes the request has **no body**
+(length 0) — it ignores `Content-Length` and forwards just the headers, then
+treats whatever arrives next on the connection as a brand-new request. The
+back-end honors `Content-Length` and reads that many bytes as the body,
+swallowing the front-end's *next* forwarded request (the victim's, or your own
+`--probe`) into this request's body.
+
+```
+POST / HTTP/1.1
+Host: victim
+Content-Length: 8
+
+SMUGGLED
+```
+
+The bytes are a plain POST with one `Content-Length` and `SMUGGLED` as the
+body. rawhttp can't *make* the front-end ignore `Content-Length` — that is a
+property of the target endpoint (specific routes, early responses, a stripped
+body) — so the builder (`build_0_cl`) just emits the canonical shape and leaves
+confirmation to `--probe`/`--timing`.
+
+Default `--cl1` matches `--smuggled` exactly. The classic timing-based 0.CL
+tell is a `--cl1` **larger** than the body: the back-end blocks waiting for
+bytes the front-end never sends, so a vulnerable chain **hangs** where a normal
+one answers instantly.
+
+```
+# timing probe: advertise 100 body bytes, send 8 — watch for the hang
+rawhttp --smuggle 0.cl --target victim.lab:80 --cl1 100 --timing
+```
+
 ---
 
 ## Confirming a desync (`--probe`)
@@ -225,6 +258,7 @@ rawhttp http://victim.lab/ --timing
 rawhttp --smuggle cl.te --target victim.lab:80 --probe --timing
 rawhttp --smuggle te.cl --target victim.lab:80 --probe --timing
 rawhttp --smuggle cl.cl --target victim.lab:80 --cl1 6 --cl2 5 --probe --timing
+rawhttp --smuggle 0.cl --target victim.lab:80 --cl1 100 --timing
 
 # 3. Inspect the exact bytes through Burp
 rawhttp --proxy 127.0.0.1:8080 --smuggle cl.te --target victim.lab:80 --probe
