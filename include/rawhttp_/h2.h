@@ -114,6 +114,8 @@ typedef enum
     RH_H2_CL,   /* H2.CL  - inject content-length shorter than the real DATA body */
     RH_H2_TE,   /* H2.TE  - inject transfer-encoding: chunked; body is a chunked stream */
     RH_H2_CRLF, /* H2.CRLF- inject CR/LF inside a header value to split the downgraded request */
+    RH_H2_CRLFN,/* H2.CRLF (name) - inject CR/LF inside a header NAME; for front-ends that
+                   sanitize header values but not names (request tunnelling) */
 } rh_h2_smuggle_technique;
 
 rh_err rh_h2_smuggle_parse(const char *name, rh_h2_smuggle_technique *out);

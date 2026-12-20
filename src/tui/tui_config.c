@@ -10,7 +10,7 @@ static const char *const choices_scanout[] = { "raw", "json", NULL };
 static const char *const choices_tech[]    = { "cl.te", "te.cl", "cl.cl", "te.te", NULL };
 static const char *const choices_obfs[]    = { "dupe", "space-colon", "tab", "leading-space",
                                                "vert-tab", "bad-value", "nl", "cr", NULL };
-static const char *const choices_h2tech[]  = { "cl", "te", "crlf", NULL };
+static const char *const choices_h2tech[]  = { "cl", "te", "crlf", "crlfn", NULL };
 
 static const char *mode_names[RH_MODE_COUNT] = {
     "Normal HTTP Client", "Raw HTTP", "Request Smuggling", "Fuzzing", "Scanning",
@@ -180,7 +180,7 @@ static void init_h2smuggle(rh_tui_config *c)
     f = push(c, RH_F_TARGET, "Target", RH_FLD_TEXT);
     f->required = 1; f->hint = "host:port";
     f = push(c, RH_F_H2TECH, "Technique", RH_FLD_CHOICE);
-    f->choices = choices_h2tech; f->choice = 0; f->hint = "cl | te | crlf";
+    f->choices = choices_h2tech; f->choice = 0; f->hint = "cl | te | crlf | crlfn";
     f = push(c, RH_F_PATH, "Path", RH_FLD_TEXT); set_text(f, "/");
     f = push(c, RH_F_SMUGHOST, "Authority", RH_FLD_TEXT);
     f->hint = ":authority (blank = target host)";

@@ -148,10 +148,11 @@ static void print_usage(const char *argv0)
             "                           headers are sent verbatim - any bytes, incl. CR/LF, pass through\n"
             "\n"
             "HTTP/2 downgrade smuggling - desync an H2 front-end against its HTTP/1.1 back-end:\n"
-            "       --h2smuggle TECH    cl | te | crlf\n"
+            "       --h2smuggle TECH    cl | te | crlf | crlfn\n"
             "                             cl   - inject a content-length shorter than the real DATA body\n"
             "                             te   - inject transfer-encoding: chunked (forbidden in H2)\n"
             "                             crlf - embed CR/LF in a header value to split the request\n"
+            "                             crlfn - embed CR/LF in a header NAME (values sanitized, names not)\n"
             "       --target host:port  where to connect (required)\n"
             "       --path PATH         request path (default: /)\n"
             "       --smuggle-host H    :authority value (default: the --target host)\n"
@@ -603,7 +604,7 @@ static int run_h2_mode(const char *h2_smuggle, const char *target, const char *p
         rh_h2_smuggle_technique tech;
         if (rh_h2_smuggle_parse(h2_smuggle, &tech) != RH_OK)
         {
-            fprintf(stderr, "[!] error: unknown --h2smuggle technique '%s' (want cl, te, crlf)\n", h2_smuggle);
+            fprintf(stderr, "[!] error: unknown --h2smuggle technique '%s' (want cl, te, crlf, crlfn)\n", h2_smuggle);
             free(host);
             return 1;
         }
@@ -616,7 +617,7 @@ static int run_h2_mode(const char *h2_smuggle, const char *target, const char *p
         }
         have_sm = 1;
         if (sm.have_body) { req_body = (const unsigned char *)sm.body.data; req_body_len = sm.body.len; }
-        if (!method) method = (tech == RH_H2_CRLF) ? "GET" : "POST";
+        if (!method) method = (tech == RH_H2_CRLF || tech == RH_H2_CRLFN) ? "GET" : "POST";
     }
     if (!method) method = "GET";
 
