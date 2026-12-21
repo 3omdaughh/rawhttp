@@ -21,6 +21,7 @@
 #include "rawhttp_/response.h"
 #include "rawhttp_/scan.h"
 #include "rawhttp_/smuggle.h"
+#include "rawhttp_/csd.h"
 #include "rawhttp_/socket.h"
 #include "rawhttp_/transport.h"
 #include "rawhttp_/url.h"
@@ -143,6 +144,20 @@ static void print_usage(const char *argv0)
             "       --probe-path PATH   path for the follow-up GET (implies --probe; default\n"
             "                           /rawhttp-probe). Set to a real path like / for CL.0/0.CL,\n"
             "                           where the smuggled request's response is delivered to it\n"
+            "\n"
+            "CSD (client-side desync) detector - poison + follow-up on one keep-alive connection,\n"
+            "auto-compared against a clean baseline; prints a vulnerable/clean verdict:\n"
+            "       --csd               run the CSD detector against a single server\n"
+            "       --target host:port  where to connect (required with --csd)\n"
+            "       --path PATH         endpoint to poison - one that ignores the body (a redirect,\n"
+            "                           static file, 404, ...) yet keeps the connection open (default /)\n"
+            "       --smuggle-host H    Host header value (default: the --target host)\n"
+            "       --smuggled TEXT     body left to prefix the next request (default: SMUGGLED - an\n"
+            "                           inert marker is enough to detect the leak)\n"
+            "       --cl1 N             override the Content-Length (N > body length => backend hang;\n"
+            "                           use with --timing)\n"
+            "       --probe-path PATH   path for the follow-up GET whose response is compared (default /)\n"
+            "       --timing            also print baseline vs poisoned TTFB/total (backend-hang tell)\n"
             "\n"
             "HTTP/2 client - sends one H2 request on stream 1, decodes the response:\n"
             "       --h2                general HTTP/2 client (uses -X/-H/-d/--path/--smuggle-host)\n"
@@ -462,6 +477,122 @@ static int run_smuggle_mode(const char *technique_name, const char *target,
     if (have_probe) rh_buf_free(&probe_req);
 
     return rc;
+}
+
+/*
+ * --csd: client-side desync detector. Builds a keep-alive "poison" POST whose body is left to
+ * prefix the next request, then runs the browser-style confirmation automatically:
+ *   1. baseline - send the plain follow-up GET alone on a clean connection;
+ *   2. poisoned - send poison + the same follow-up back-to-back on ONE keep-alive connection.
+ * rh_csd_analyze compares the two: if the follow-up's response changed or vanished, the body
+ * leaked onto the connection => the endpoint is CSD-vulnerable. Unlike --smuggle this does not
+ * just dump bytes for a human to read - it prints a verdict (and the raw poisoned stream).
+ */
+static int run_csd_mode(const char *target, const char *path, const char *smuggle_host,
+                        const char *smuggled, long cl1, const char *probe_path,
+                        int use_tls, int insecure, int show_timing)
+{
+    if (!target)
+    {
+        fprintf(stderr, "[!] error: --csd requires --target host:port\n");
+        return 1;
+    }
+
+    char *host    = NULL;
+    uint16_t port = 0;
+    rh_err err    = rh_raw_parse_target(target, &host, &port);
+    if (err != RH_OK)
+    {
+        fprintf(stderr, "[!] error: invalid --target '%s': %s\n", target, rh_strerror(err));
+        return 1;
+    }
+
+    const char *host_header = smuggle_host ? smuggle_host : host;
+    /* CSD confirmation reads the follow-up's OWN response, so it must hit a real path that
+     * normally answers (default "/"), not the /rawhttp-probe 404 marker. */
+    const char *fup_path = (probe_path && *probe_path) ? probe_path : "/";
+
+    rh_buf poison;
+    err = rh_csd_build(host_header, path, smuggled, cl1, &poison);
+    if (err != RH_OK)
+    {
+        fprintf(stderr, "[!] failed to build CSD poison request: %s\n", rh_strerror(err));
+        free(host);
+        return 1;
+    }
+
+    rh_buf followup;
+    err = rh_smuggle_build_probe(host_header, fup_path, &followup);
+    if (err != RH_OK)
+    {
+        fprintf(stderr, "[!] error: failed to build follow-up request: %s\n", rh_strerror(err));
+        rh_buf_free(&poison);
+        free(host);
+        return 1;
+    }
+
+    fprintf(stderr, "--- CSD poison, sending %zu bytes to %s:%u%s ---\n", poison.len, host, port,
+            use_tls ? " (TLS)" : "");
+    hex_dump(stderr, poison.data, poison.len);
+    fprintf(stderr, "--- follow-up (GET %s, same connection) ---\n", fup_path);
+    hex_dump(stderr, followup.data, followup.len);
+
+    /* 1. baseline: the follow-up alone, on its own clean connection */
+    rh_buf baseline_resp = {0};
+    rh_timing baseline_timing = { -1.0, -1.0 };
+    rh_err berr = rh_raw_send_and_dump(host, port, use_tls, insecure, &followup, &baseline_resp,
+                                       &baseline_timing);
+    if (berr != RH_OK)
+        fprintf(stderr, "--- [!] baseline follow-up send failed: %s ---\n", rh_strerror(berr));
+
+    /* 2. poisoned: poison + follow-up back-to-back on one connection */
+    rh_buf payloads[2];
+    payloads[0] = poison;
+    payloads[1] = followup;
+    rh_buf poisoned_resp = {0};
+    rh_timing poisoned_timing = { -1.0, -1.0 };
+    rh_err perr = rh_raw_send_sequence(host, port, use_tls, insecure, payloads, 2, &poisoned_resp,
+                                       &poisoned_timing);
+    if (perr != RH_OK)
+        fprintf(stderr, "--- [!] poisoned sequence send failed: %s ---\n", rh_strerror(perr));
+
+    rh_csd_report rep;
+    rh_csd_analyze(&baseline_resp, &poisoned_resp, &rep);
+
+    if (show_timing)
+    {
+        fprintf(stderr, "--- [~] timing: baseline TTFB=%.1fms total=%.1fms | "
+                "poisoned TTFB=%.1fms total=%.1fms ---\n",
+                baseline_timing.ttfb_ms, baseline_timing.total_ms,
+                poisoned_timing.ttfb_ms, poisoned_timing.total_ms);
+    }
+
+    fprintf(stderr, "--- CSD verdict: %s ---\n", rh_csd_verdict_str(rep.verdict));
+    fprintf(stderr, "    baseline: %zu response(s), status %d\n",
+            rep.baseline_responses, rep.baseline_status);
+    fprintf(stderr, "    poisoned: %zu response(s), last status %d (clean would be %zu, status %d)\n",
+            rep.poisoned_responses, rep.poisoned_last_status,
+            rep.baseline_responses + 1, rep.baseline_status);
+    if (rep.verdict == RH_CSD_DESYNC)
+        fprintf(stderr, "    the follow-up's response changed on the shared connection - the "
+                "poison body leaked into it.\n");
+    else if (rep.verdict == RH_CSD_INCONCLUSIVE)
+        fprintf(stderr, "    no usable responses to compare (hang or connection error); try "
+                "--timing, or a larger --cl1 to probe for a backend hang.\n");
+
+    fprintf(stderr, "--- poisoned stream, %zu bytes ---\n", poisoned_resp.len);
+    ssize_t written = write(STDOUT_FILENO, poisoned_resp.data, poisoned_resp.len);
+    if (written < 0 || (size_t)written != poisoned_resp.len)
+        LOG_ERR("[!] failed to write full poisoned response to stdout");
+
+    rh_buf_free(&baseline_resp);
+    rh_buf_free(&poisoned_resp);
+    rh_buf_free(&poison);
+    rh_buf_free(&followup);
+    free(host);
+    /* 0 = the run completed; the verdict above carries the finding. Operational failures
+     * (bad target, build error) already returned 1 earlier. */
+    return 0;
 }
 
 /* --- HTTP/2 downgrade smuggling (and a general H2 client) --- */
@@ -1085,6 +1216,7 @@ signed main(int argc, char** argv)
     int probe                           = 0;
     const char *probe_path              = NULL;   /* --probe-path: follow-up GET path (default /rawhttp-probe) */
     int show_timing                     = 0;
+    int csd_mode                        = 0;      /* --csd: client-side desync detector */
 
     int h2_client                       = 0;      /* --h2: general HTTP/2 client */
     const char *h2_smuggle              = NULL;   /* --h2smuggle cl|te|crlf */
@@ -1226,6 +1358,7 @@ signed main(int argc, char** argv)
             probe_path = argv[++i];
             probe = 1;   /* specifying a path implies --probe */
         }
+        else if (strcmp(argv[i], "--csd") == 0) csd_mode = 1;
         else if (strcmp(argv[i], "--h2") == 0) h2_client = 1;
         else if (strcmp(argv[i], "--h2c") == 0) h2c = 1;
         else if (strcmp(argv[i], "--h2smuggle") == 0)
@@ -1425,10 +1558,10 @@ signed main(int argc, char** argv)
     {
         int mode_count = (raw_file ? 1 : 0) + (smuggle_technique ? 1 : 0) +
                          (fuzz_file ? 1 : 0) + (scan_file ? 1 : 0) +
-                         (h2_client ? 1 : 0) + (h2_smuggle ? 1 : 0);
+                         (h2_client ? 1 : 0) + (h2_smuggle ? 1 : 0) + (csd_mode ? 1 : 0);
         if (mode_count > 1)
         {
-            fprintf(stderr, "[!] error: --raw, --smuggle, --fuzz, --scan-file, --h2, --h2smuggle "
+            fprintf(stderr, "[!] error: --raw, --smuggle, --csd, --fuzz, --scan-file, --h2, --h2smuggle "
                             "are mutually exclusive\n");
             free(headers);
             if (have_data_file_buf) rh_buf_free(&data_file_buf);
@@ -1458,6 +1591,14 @@ signed main(int argc, char** argv)
         if (have_data_file_buf) rh_buf_free(&data_file_buf);
         return run_smuggle_mode(smuggle_technique, target, smuggle_path, smuggle_host,
                 smuggled, cl1, cl2, te_obfs_name, probe, probe_path, use_tls, insecure, show_timing);
+    }
+
+    if (csd_mode)
+    {
+        free(headers);
+        if (have_data_file_buf) rh_buf_free(&data_file_buf);
+        return run_csd_mode(target, smuggle_path, smuggle_host, smuggled, cl1, probe_path,
+                use_tls, insecure, show_timing);
     }
 
     if (fuzz_file)

@@ -17,9 +17,10 @@ A complete, example-driven reference for every mode and flag.
 - [1. Normal client mode](#1-normal-client-mode)
 - [2. Raw mode](#2-raw-mode)
 - [3. Smuggle mode](#3-smuggle-mode)
-- [4. Fuzz mode](#4-fuzz-mode)
-- [5. Scan mode](#5-scan-mode)
-- [6. HTTP/2 client & downgrade smuggling](#6-http2-client--downgrade-smuggling)
+- [4. CSD mode (client-side desync)](#4-csd-mode-client-side-desync)
+- [5. Fuzz mode](#5-fuzz-mode)
+- [6. Scan mode](#6-scan-mode)
+- [7. HTTP/2 client & downgrade smuggling](#7-http2-client--downgrade-smuggling)
 - [Interactive TUI (`rawhttp -T`)](#interactive-tui-rawhttp--t)
 - [Output formats](#output-formats)
 - [Timeouts](#timeouts)
@@ -63,6 +64,7 @@ make fuzz-replay   # gcc + ASan: replay the seed corpus once (no clang needed)
 | **Normal** | a `URL` argument | Real HTTP/1.1 client: builds the request, frames the response (chunked / Content-Length / until-close), TLS with verification on. |
 | **Raw** | `--raw FILE --target H:P` | Sends `FILE`'s bytes **verbatim**, zero normalization. Dumps whatever comes back. |
 | **Smuggle** | `--smuggle TECH --target H:P` | Generates and sends a CL.TE / TE.CL / CL.CL / TE.TE / 0.CL / CL.0 desync payload. |
+| **CSD** | `--csd --target H:P` | Client-side desync detector: poison + follow-up on one keep-alive connection, auto-compared against a clean baseline. Prints a **vulnerable / clean / inconclusive** verdict. |
 | **Fuzz** | `--fuzz FILE --target H:P` | Replays a mutation corpus against a template, diffs each result vs a baseline. |
 | **Scan** | `--scan-file FILE` | Fetches many URLs concurrently (pthreads), one result line each. |
 | **HTTP/2** | `--h2 --target H:P` | HTTP/2 client (TLS+ALPN `h2`, or `--h2c` cleartext). Sends one request on stream 1, decodes the response; headers go on the wire verbatim. |
@@ -231,7 +233,57 @@ The default payloads match PortSwigger's reference bytes; see
 
 ---
 
-## 4. Fuzz mode
+## 4. CSD mode (client-side desync)
+
+```
+rawhttp --csd --target host:port [--path P] [--smuggled BYTES] [--cl1 N] [--probe-path P] [--timing]
+```
+
+A **client-side desync** (James Kettle, *Browser-Powered Desync Attacks*) needs no
+front-end/back-end chain. It targets **one** server that (a) ignores the body on some
+endpoint — a redirect, a static file, a 404, any handler that answers before reading the
+body — yet (b) does **not** close the connection afterwards. The ignored body stays buffered
+on the socket and prefixes whatever request comes next on that same keep-alive connection —
+which, in the real attack, is a request a victim's browser makes.
+
+Unlike `--smuggle` (which dumps bytes for you to read), `--csd` runs the confirmation
+automatically and prints a verdict:
+
+1. **baseline** — send a plain follow-up `GET` **alone** on a clean connection;
+2. **poisoned** — send the keep-alive poison `POST` + the same follow-up back-to-back on
+   **one** connection.
+
+If the follow-up's response changed (different status) or vanished (fewer responses than the
+clean `baseline + 1`), the body leaked onto the connection → **vulnerable**.
+
+| Flag | Meaning | Default |
+|------|---------|---------|
+| `--csd` | Run the detector. | — |
+| `--target host:port` | Where to connect. | — |
+| `--path PATH` | Endpoint to poison — one that ignores the body yet keeps the connection open. | `/` |
+| `--smuggle-host H` | `Host` header value. | the `--target` host |
+| `--smuggled BYTES` | Body left to prefix the next request. An inert marker is enough to detect the leak (it corrupts the follow-up into an error); pass a full request for a working PoC. | `SMUGGLED` |
+| `--cl1 N` | Override the `Content-Length`, verbatim. `N` **larger** than the body makes the backend hang waiting for bytes that never arrive — the timing tell; pair with `--timing`. | body length |
+| `--probe-path PATH` | Path for the follow-up `GET` whose response is compared. Use a path that normally answers. | `/` |
+| `--timing` | Also print baseline-vs-poisoned TTFB/total. | off |
+
+Exit status is always `0` on a completed run; the verdict (on stderr) carries the finding.
+
+```bash
+# Detect CSD on a redirect endpoint
+rawhttp --csd --target victim.lab:80 --path /redirect
+
+# Probe for a backend hang with an oversized Content-Length
+rawhttp --csd --target victim.lab:80 --path /redirect --cl1 100 --timing
+
+# Working PoC: smuggle a complete request as the leaked body
+rawhttp --csd --target victim.lab:80 --path /redirect \
+        --smuggled $'GET /404 HTTP/1.1\r\nX-Ignore: x' --probe-path /
+```
+
+---
+
+## 5. Fuzz mode
 
 ```
 rawhttp --fuzz FILE --target host:port [--marker STR] [--crlf] [--tls] [options]
@@ -273,7 +325,7 @@ rawhttp --fuzz tmpl.txt --target victim.lab:80 --marker FUZZ
 
 ---
 
-## 5. Scan mode
+## 6. Scan mode
 
 ```
 rawhttp --scan-file FILE [--concurrency N] [options]
@@ -309,7 +361,7 @@ Table columns: `URL  STATUS  LEN  TTFB(ms)  TOTAL(ms)`; failed targets show
 
 ---
 
-## 6. HTTP/2 client & downgrade smuggling
+## 7. HTTP/2 client & downgrade smuggling
 
 HTTP/2 is framed and length-prefixed, so a CL/TE confusion cannot live *inside*
 an H2 connection. The desync appears at the seam where an HTTP/2 front-end

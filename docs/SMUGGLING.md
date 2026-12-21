@@ -243,6 +243,69 @@ rawhttp --smuggle cl.0 --target victim.lab:80 \
 
 ---
 
+## CSD — client-side desync (`--csd`)
+
+Everything above needs a **two-server chain**: a front-end and a back-end whose
+parsers disagree. A **client-side desync** (James Kettle, *Browser-Powered
+Desync Attacks*, 2022) drops that requirement — it works against a **single**
+server, which is what makes it exploitable straight from a victim's browser.
+
+The conditions are:
+
+1. the server **ignores the body** on some endpoint — a redirect, a static
+   file, a 404, an `OPTIONS`, any handler that answers off the headers alone
+   and never reads the body; **and**
+2. it **keeps the connection open** afterwards (HTTP/1.1 keep-alive).
+
+The ignored body is left sitting in the socket buffer and prefixes the **next**
+request on that connection. In the real attack that next request is one the
+victim's browser makes (`fetch(url, {mode:'no-cors', keepalive:true})` or a
+navigation) — so the desync poisons the victim's **own** connection to the
+server, with no proxy in the middle.
+
+The wire shape is a CL.0 with an explicit keep-alive, so the server cannot
+quietly close the socket out from under the attack:
+
+```
+POST / HTTP/1.1
+Host: victim
+Connection: keep-alive
+Content-Length: 8
+
+SMUGGLED
+```
+
+`rawhttp --csd` confirms it the way a browser would prove it, and — unlike
+`--smuggle`, which only dumps bytes — reports a **verdict** automatically:
+
+1. **baseline** — send a plain follow-up `GET` **alone** on a clean connection,
+   and record its response;
+2. **poisoned** — send the keep-alive poison `POST` + the **same** follow-up
+   back-to-back on **one** connection.
+
+A healthy server answers both, so the poisoned stream holds one more response
+than the baseline and its last response matches the follow-up's own. A
+vulnerable server answers the poison, then the leaked body either **swallows**
+the follow-up (fewer responses) or **corrupts** it into a different response
+(the request line becomes `SMUGGLEDGET /… → 400/501`). Either is reported as
+`vulnerable`. An inert marker is enough to see the leak; pass a full request as
+`--smuggled` for a working PoC. The builder is `rh_csd_build`; the comparison is
+`rh_csd_analyze`.
+
+```sh
+# detect: poison / is often wrong — pick a body-ignoring endpoint
+rawhttp --csd --target victim.lab:80 --path /redirect
+
+# timing tell: oversized Content-Length makes the server hang for the missing bytes
+rawhttp --csd --target victim.lab:80 --path /redirect --cl1 100 --timing
+
+# PoC: leak a complete request; its response lands on the follow-up (probe /)
+rawhttp --csd --target victim.lab:80 --path /redirect \
+        --smuggled $'GET /404 HTTP/1.1\r\nX-Ignore: x' --probe-path /
+```
+
+---
+
 ## Confirming a desync (`--probe`)
 
 The smuggling request's **own** response usually looks normal — the evidence

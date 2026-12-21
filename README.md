@@ -21,7 +21,7 @@ HTTP/1.1 200 OK
 - **[docs/USAGE.md](docs/USAGE.md)** — full, example-driven guide to every
   mode and flag. Start here.
 - **[docs/SMUGGLING.md](docs/SMUGGLING.md)** — CL.TE / TE.CL / CL.CL / TE.TE /
-  0.CL / CL.0 theory, payload anatomy, and how to confirm a desync.
+  0.CL / CL.0 / CSD theory, payload anatomy, and how to confirm a desync.
 - **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — module map, request
   lifecycle, and the design decisions behind the non-obvious parts.
 
@@ -39,6 +39,12 @@ HTTP/1.1 200 OK
   `cl.0` is the mirror (front-end forwards the body, back-end ignores it and
   runs the body as a standalone request). `--probe` fires a follow-up on the
   same connection to confirm a desync happened.
+- **CSD** — `--csd --target host:port`: client-side desync detector (James
+  Kettle's *Browser-Powered Desync Attacks*). Targets a single server that
+  ignores the body on some endpoint yet keeps the connection alive. Sends a
+  keep-alive poison POST + a follow-up on one connection, compares the
+  follow-up's response against a clean baseline, and prints a
+  **vulnerable / clean / inconclusive** verdict — no front/back chain needed.
 - **HTTP/2** — `--h2 --target host:port`: a general HTTP/2 client that sends
   one request on stream 1 (TLS + ALPN `h2` by default, `--h2c` for cleartext
   prior-knowledge) and decodes the response. Like the rest of the tool it does
