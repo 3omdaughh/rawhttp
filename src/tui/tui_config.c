@@ -13,13 +13,14 @@ static const char *const choices_obfs[]    = { "dupe", "space-colon", "tab", "le
 static const char *const choices_h2tech[]  = { "cl", "te", "crlf", "crlfn", NULL };
 
 static const char *mode_names[RH_MODE_COUNT] = {
-    "Normal HTTP Client", "Raw HTTP", "Request Smuggling", "Fuzzing", "Scanning",
-    "HTTP/2 Client", "HTTP/2 Smuggling",
+    "Normal HTTP Client", "Raw HTTP", "Request Smuggling", "Client-Side Desync",
+    "Fuzzing", "Scanning", "HTTP/2 Client", "HTTP/2 Smuggling",
 };
 static const char *mode_descs[RH_MODE_COUNT] = {
     "Protocol-aware GET/POST with headers, body, proxy and output formats",
     "Send a file's bytes verbatim to host:port - zero normalization",
     "Generate and send a CL.TE/TE.CL/CL.CL/TE.TE/0.CL/CL.0 desync payload",
+    "Single-server CSD: poison + follow-up on one keep-alive conn, auto verdict",
     "Replay a mutation corpus against a template, diff vs baseline",
     "Fetch many URLs concurrently, one result line each",
     "Send one HTTP/2 request on stream 1, decode the response (ALPN h2 / h2c)",
@@ -123,6 +124,28 @@ static void init_smuggle(rh_tui_config *c)
     f = push(c, RH_F_PROXY, "Proxy", RH_FLD_TEXT);
 }
 
+static void init_csd(rh_tui_config *c)
+{
+    rh_tui_field *f;
+    f = push(c, RH_F_TARGET, "Target", RH_FLD_TEXT);
+    f->required = 1; f->hint = "host:port";
+    f = push(c, RH_F_PATH, "Path", RH_FLD_TEXT); set_text(f, "/");
+    f->hint = "endpoint that ignores the body yet keeps the conn open";
+    f = push(c, RH_F_SMUGHOST, "Smuggle Host", RH_FLD_TEXT);
+    f->hint = "Host header (blank = target host)";
+    f = push(c, RH_F_SMUGGLED, "Smuggled payload", RH_FLD_MULTILINE); set_text(f, "SMUGGLED");
+    f->required = 1; f->hint = "Enter: open the payload composer (inert marker detects the leak)";
+    f = push(c, RH_F_CL1, "CL override", RH_FLD_NUMBER);
+    f->hint = "blank = body length; larger = backend-hang (use Timing)";
+    f = push(c, RH_F_PROBEPATH, "Probe path", RH_FLD_TEXT); set_text(f, "/");
+    f->hint = "follow-up GET path whose response is compared";
+    f = push(c, RH_F_TLS, "TLS", RH_FLD_TOGGLE);
+    f = push(c, RH_F_INSECURE, "Skip TLS verify", RH_FLD_TOGGLE);
+    f = push(c, RH_F_TIMING, "Timing", RH_FLD_TOGGLE); f->hint = "baseline vs poisoned TTFB/total";
+    f = push(c, RH_F_TIMEOUT, "Timeout (ms)", RH_FLD_NUMBER); set_text(f, "0");
+    f = push(c, RH_F_PROXY, "Proxy", RH_FLD_TEXT); f->hint = "host:port (blank = none)";
+}
+
 static void init_fuzz(rh_tui_config *c)
 {
     rh_tui_field *f;
@@ -208,6 +231,7 @@ void rh_tui_config_init(rh_tui_config *cfg, rh_tui_mode_id mode)
     case RH_MODE_NORMAL:  init_normal(cfg);  break;
     case RH_MODE_RAW:     init_raw(cfg);     break;
     case RH_MODE_SMUGGLE: init_smuggle(cfg); break;
+    case RH_MODE_CSD:     init_csd(cfg);     break;
     case RH_MODE_FUZZ:    init_fuzz(cfg);    break;
     case RH_MODE_SCAN:    init_scan(cfg);    break;
     case RH_MODE_H2:        init_h2(cfg);        break;

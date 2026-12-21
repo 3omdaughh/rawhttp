@@ -20,6 +20,7 @@
 #include "rawhttp_/response.h"
 #include "rawhttp_/scan.h"
 #include "rawhttp_/smuggle.h"
+#include "rawhttp_/csd.h"
 #include "rawhttp_/socket.h"
 #include "rawhttp_/transport.h"
 #include "rawhttp_/url.h"
@@ -357,6 +358,78 @@ static void run_raw_or_smuggle(rh_tui_result *r, const rh_tui_config *c, int is_
                  "%zu bytes received  |  TTFB %.1fms total %.1fms",
                  response.len, timing.ttfb_ms, timing.total_ms);
     rh_buf_free(&response);
+}
+
+/* CSD detector: poison + follow-up on one keep-alive conn, compared against a clean baseline.
+ * Left pane = the two request payloads; right pane = the verdict then the raw poisoned stream. */
+static void run_csd(rh_tui_result *r, const rh_tui_config *c)
+{
+    r->layout = RH_LAYOUT_SPLIT;
+    const char *target = cfg_str(c, RH_F_TARGET);
+    char *host = NULL; uint16_t port = 0;
+    if (rh_raw_parse_target(target, &host, &port) != RH_OK) { fail(r, "invalid target host:port"); return; }
+
+    int use_tls  = cfg_toggle(c, RH_F_TLS);
+    int insecure = cfg_toggle(c, RH_F_INSECURE);
+    int timing   = cfg_toggle(c, RH_F_TIMING);
+
+    const char *smhost = cfg_str(c, RH_F_SMUGHOST);
+    const char *host_header = (smhost && *smhost) ? smhost : host;
+    const char *path = cfg_str(c, RH_F_PATH);
+    const char *smuggled = cfg_str(c, RH_F_SMUGGLED);
+    const char *ppath = cfg_str(c, RH_F_PROBEPATH);
+    const char *fup_path = (ppath && *ppath) ? ppath : "/";
+    long cl1 = cfg_long(c, RH_F_CL1, -1);
+
+    rh_buf poison, followup;
+    if (rh_csd_build(host_header, (path && *path) ? path : "/", smuggled, cl1, &poison) != RH_OK)
+    { free(host); fail(r, "failed to build CSD poison request"); return; }
+    if (rh_smuggle_build_probe(host_header, fup_path, &followup) != RH_OK)
+    { free(host); rh_buf_free(&poison); fail(r, "failed to build follow-up request"); return; }
+
+    buf_printf(&r->request, "--- CSD poison: %zu bytes -> %s:%u%s ---\n",
+               poison.len, host, port, use_tls ? " (TLS)" : "");
+    hex_into(&r->request, poison.data, poison.len);
+    buf_printf(&r->request, "\n--- follow-up (GET %s, same connection) ---\n", fup_path);
+    hex_into(&r->request, followup.data, followup.len);
+
+    rh_buf baseline_resp = {0}, poisoned_resp = {0};
+    rh_timing base_t = { -1.0, -1.0 }, pois_t = { -1.0, -1.0 };
+    rh_buf seq[2] = { poison, followup };
+
+    net_begin(r);
+    rh_err be = rh_raw_send_and_dump(host, port, use_tls, insecure, &followup, &baseline_resp, &base_t);
+    rh_err pe = rh_raw_send_sequence(host, port, use_tls, insecure, seq, 2, &poisoned_resp, &pois_t);
+    net_end(r);
+
+    free(host);
+    rh_buf_free(&poison);
+    rh_buf_free(&followup);
+
+    rh_csd_report rep;
+    rh_csd_analyze(&baseline_resp, &poisoned_resp, &rep);
+
+    buf_printf(&r->response, "=== CSD verdict: %s ===\n", rh_csd_verdict_str(rep.verdict));
+    buf_printf(&r->response, "baseline: %zu response(s), status %d\n",
+               rep.baseline_responses, rep.baseline_status);
+    buf_printf(&r->response, "poisoned: %zu response(s), last status %d (clean would be %zu, status %d)\n",
+               rep.poisoned_responses, rep.poisoned_last_status,
+               rep.baseline_responses + 1, rep.baseline_status);
+    if (be != RH_OK) buf_printf(&r->response, "[!] baseline send failed: %s\n", rh_strerror(be));
+    if (pe != RH_OK) buf_printf(&r->response, "[!] poisoned send failed: %s\n", rh_strerror(pe));
+    buf_printf(&r->response, "\n--- poisoned stream, %zu bytes ---\n", poisoned_resp.len);
+    rh_buf_append(&r->response, poisoned_resp.data, poisoned_resp.len);
+
+    if (timing)
+        snprintf(r->status, sizeof(r->status),
+                 "CSD: %s  |  baseline TTFB %.1fms  poisoned TTFB %.1fms",
+                 rh_csd_verdict_str(rep.verdict), base_t.ttfb_ms, pois_t.ttfb_ms);
+    else
+        snprintf(r->status, sizeof(r->status), "CSD: %s  |  baseline %zu resp, poisoned %zu resp",
+                 rh_csd_verdict_str(rep.verdict), rep.baseline_responses, rep.poisoned_responses);
+
+    rh_buf_free(&baseline_resp);
+    rh_buf_free(&poisoned_resp);
 }
 
 static void run_fuzz(rh_tui_result *r, const rh_tui_config *c)
@@ -743,6 +816,7 @@ static void *worker_main(void *arg_)
         case RH_MODE_NORMAL:  run_normal(r, &arg->cfg); break;
         case RH_MODE_RAW:     run_raw_or_smuggle(r, &arg->cfg, 0); break;
         case RH_MODE_SMUGGLE: run_raw_or_smuggle(r, &arg->cfg, 1); break;
+        case RH_MODE_CSD:     run_csd(r, &arg->cfg); break;
         case RH_MODE_FUZZ:    run_fuzz(r, &arg->cfg); break;
         case RH_MODE_SCAN:    run_scan(r, &arg->cfg); break;
         case RH_MODE_H2:        run_h2(r, &arg->cfg, 0); break;
@@ -997,6 +1071,26 @@ rh_err rh_tui_smuggle_preview(const rh_tui_config *cfg, rh_buf *out, char *err, 
         rh_err be = rh_smuggle_build(tech, host_header, (path && *path) ? path : "/",
                                      smuggled, cfg_long(cfg, RH_F_CL1, -1),
                                      cfg_long(cfg, RH_F_CL2, -1), obfs, &payload);
+        free(thost);
+        if (be != RH_OK) { if (errcap) snprintf(err, errcap, "cannot build payload"); return RH_OK; }
+        rh_tui_wire_to_text(out, payload.data, payload.len);
+        rh_buf_free(&payload);
+    }
+    else if (cfg->mode == RH_MODE_CSD)
+    {
+        const char *smhost = cfg_str(cfg, RH_F_SMUGHOST);
+        const char *target = cfg_str(cfg, RH_F_TARGET);
+        char *thost = NULL; uint16_t tport = 0;
+        const char *host_header = (smhost && *smhost) ? smhost : NULL;
+        if (!host_header)
+        {
+            if (rh_raw_parse_target(target, &thost, &tport) == RH_OK) host_header = thost;
+            else host_header = "HOST";
+        }
+        const char *path = cfg_str(cfg, RH_F_PATH);
+        rh_buf payload;
+        rh_err be = rh_csd_build(host_header, (path && *path) ? path : "/", smuggled,
+                                 cfg_long(cfg, RH_F_CL1, -1), &payload);
         free(thost);
         if (be != RH_OK) { if (errcap) snprintf(err, errcap, "cannot build payload"); return RH_OK; }
         rh_tui_wire_to_text(out, payload.data, payload.len);

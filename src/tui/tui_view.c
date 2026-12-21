@@ -324,8 +324,12 @@ void rh_view_draw_compose(rh_tui_tab *a)
     const rh_tui_field *pth  = rh_tui_config_find_c(&a->cfg, RH_F_PATH);
     const char *techv = (tech && tech->choices) ? tech->choices[tech->choice] : "?";
     attron(A_DIM);
-    mvprintw(2, 2, "locked (edit on config page):  technique %s   target %s",
-             techv, tgt ? tgt->value : "");
+    if (a->cfg.mode == RH_MODE_CSD)
+        mvprintw(2, 2, "locked (edit on config page):  mode CSD   target %s",
+                 tgt ? tgt->value : "");
+    else
+        mvprintw(2, 2, "locked (edit on config page):  technique %s   target %s",
+                 techv, tgt ? tgt->value : "");
     mvprintw(3, 2, "host %s   path %s",
              (sh && sh->value[0]) ? sh->value : "(= target)", pth ? pth->value : "/");
     attroff(A_DIM);

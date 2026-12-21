@@ -18,6 +18,7 @@ typedef enum
     RH_MODE_NORMAL = 0,
     RH_MODE_RAW,
     RH_MODE_SMUGGLE,
+    RH_MODE_CSD,
     RH_MODE_FUZZ,
     RH_MODE_SCAN,
     RH_MODE_H2,

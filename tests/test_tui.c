@@ -377,6 +377,17 @@ static void test_config_modes(void)
     const rh_tui_field *path = rh_tui_config_find_c(&c, RH_F_PATH);
     assert(path && strcmp(path->value, "/") == 0);    /* CLI default preserved */
 
+    /* CSD: a MULTILINE smuggled field (default SMUGGLED), no technique field,
+     * probe-path defaulting to / (not the /rawhttp-probe marker) */
+    rh_tui_config_init(&c, RH_MODE_CSD);
+    assert(rh_tui_config_find_c(&c, RH_F_TECH) == NULL);
+    const rh_tui_field *csm = rh_tui_config_find_c(&c, RH_F_SMUGGLED);
+    assert(csm && csm->kind == RH_FLD_MULTILINE && csm->required &&
+           strcmp(csm->value, "SMUGGLED") == 0);
+    const rh_tui_field *cpp = rh_tui_config_find_c(&c, RH_F_PROBEPATH);
+    assert(cpp && strcmp(cpp->value, "/") == 0);
+    assert(strcmp(rh_tui_mode_name(RH_MODE_CSD), "Client-Side Desync") == 0);
+
     /* H2 client: a cleartext-h2c toggle and a default path */
     rh_tui_config_init(&c, RH_MODE_H2);
     const rh_tui_field *h2c = rh_tui_config_find_c(&c, RH_F_H2C);
