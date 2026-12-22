@@ -360,8 +360,19 @@ static void run_raw_or_smuggle(rh_tui_result *r, const rh_tui_config *c, int is_
     rh_buf_free(&response);
 }
 
+/* Byte offset just past the request head ("\r\n\r\n"), or b->len if there is no blank line. */
+static size_t head_split_offset(const rh_buf *b)
+{
+    for (size_t i = 0; i + 4 <= b->len; i++)
+        if (b->data[i] == '\r' && b->data[i+1] == '\n' &&
+            b->data[i+2] == '\r' && b->data[i+3] == '\n')
+            return i + 4;
+    return b->len;
+}
+
 /* CSD detector: poison + follow-up on one keep-alive conn, compared against a clean baseline.
- * Left pane = the two request payloads; right pane = the verdict then the raw poisoned stream. */
+ * Left pane = the two request payloads; right pane = the verdict then the raw poisoned stream.
+ * With Pause (ms) set, splits the poison and waits for an early response (pause-based CL.0). */
 static void run_csd(rh_tui_result *r, const rh_tui_config *c)
 {
     r->layout = RH_LAYOUT_SPLIT;
@@ -393,28 +404,66 @@ static void run_csd(rh_tui_result *r, const rh_tui_config *c)
     buf_printf(&r->request, "\n--- follow-up (GET %s, same connection) ---\n", fup_path);
     hex_into(&r->request, followup.data, followup.len);
 
-    rh_buf baseline_resp = {0}, poisoned_resp = {0};
-    rh_timing base_t = { -1.0, -1.0 }, pois_t = { -1.0, -1.0 };
-    rh_buf seq[2] = { poison, followup };
+    long pause_ms = cfg_long(c, RH_F_PAUSE, -1);
+    long pause_at = cfg_long(c, RH_F_PAUSEAT, -1);
+    int pause_mode = pause_ms >= 0;
 
-    net_begin(r);
-    rh_err be = rh_raw_send_and_dump(host, port, use_tls, insecure, &followup, &baseline_resp, &base_t);
-    rh_err pe = rh_raw_send_sequence(host, port, use_tls, insecure, seq, 2, &poisoned_resp, &pois_t);
-    net_end(r);
+    rh_buf baseline_resp = {0}, poisoned_resp = {0}, early_resp = {0};
+    rh_timing base_t = { -1.0, -1.0 }, pois_t = { -1.0, -1.0 };
+    rh_err be, pe = RH_OK;
+    rh_csd_report rep;
+
+    if (pause_mode)
+    {
+        size_t split = (pause_at >= 0) ? (size_t)pause_at : head_split_offset(&poison);
+        if (split > poison.len) split = poison.len;
+        rh_buf part1 = {0}, part2 = {0};
+        if (rh_buf_init(&part1, 0) != RH_OK || rh_buf_init(&part2, 0) != RH_OK ||
+            rh_buf_append(&part1, poison.data, split) != RH_OK ||
+            rh_buf_append(&part2, poison.data + split, poison.len - split) != RH_OK ||
+            rh_buf_append(&part2, followup.data, followup.len) != RH_OK)
+        {
+            rh_buf_free(&part1); rh_buf_free(&part2);
+            free(host); rh_buf_free(&poison); rh_buf_free(&followup);
+            fail(r, "out of memory building pause split"); return;
+        }
+        buf_printf(&r->request, "\n--- split at %zu bytes, pausing %ldms before the rest ---\n",
+                   split, pause_ms);
+        net_begin(r);
+        be = rh_raw_send_and_dump(host, port, use_tls, insecure, &followup, &baseline_resp, &base_t);
+        pe = rh_raw_send_paused(host, port, use_tls, insecure, &part1, (int)pause_ms, &part2,
+                                &early_resp, &poisoned_resp, &pois_t);
+        net_end(r);
+        rh_buf_free(&part1); rh_buf_free(&part2);
+        rh_csd_analyze_pause(&early_resp, &baseline_resp, &poisoned_resp, &rep);
+    }
+    else
+    {
+        rh_buf seq[2] = { poison, followup };
+        net_begin(r);
+        be = rh_raw_send_and_dump(host, port, use_tls, insecure, &followup, &baseline_resp, &base_t);
+        pe = rh_raw_send_sequence(host, port, use_tls, insecure, seq, 2, &poisoned_resp, &pois_t);
+        net_end(r);
+        rh_csd_analyze(&baseline_resp, &poisoned_resp, &rep);
+    }
 
     free(host);
     rh_buf_free(&poison);
     rh_buf_free(&followup);
 
-    rh_csd_report rep;
-    rh_csd_analyze(&baseline_resp, &poisoned_resp, &rep);
-
-    buf_printf(&r->response, "=== CSD verdict: %s ===\n", rh_csd_verdict_str(rep.verdict));
+    buf_printf(&r->response, "=== CSD%s verdict: %s ===\n", pause_mode ? " (pause-based)" : "",
+               rh_csd_verdict_str(rep.verdict));
     buf_printf(&r->response, "baseline: %zu response(s), status %d\n",
                rep.baseline_responses, rep.baseline_status);
-    buf_printf(&r->response, "poisoned: %zu response(s), last status %d (clean would be %zu, status %d)\n",
+    if (pause_mode)
+        buf_printf(&r->response, "during pause: %zu response(s), status %d\n",
+                   rep.early_responses, rep.early_status);
+    buf_printf(&r->response, "%s: %zu response(s), last status %d (clean would be %zu, status %d)\n",
+               pause_mode ? "after rest" : "poisoned",
                rep.poisoned_responses, rep.poisoned_last_status,
                rep.baseline_responses + 1, rep.baseline_status);
+    if (pause_mode && rep.early_responses >= 1)
+        buf_printf(&r->response, "the server answered the head BEFORE the body - pause-based CL.0.\n");
     if (be != RH_OK) buf_printf(&r->response, "[!] baseline send failed: %s\n", rh_strerror(be));
     if (pe != RH_OK) buf_printf(&r->response, "[!] poisoned send failed: %s\n", rh_strerror(pe));
     buf_printf(&r->response, "\n--- poisoned stream, %zu bytes ---\n", poisoned_resp.len);
@@ -425,9 +474,11 @@ static void run_csd(rh_tui_result *r, const rh_tui_config *c)
                  "CSD: %s  |  baseline TTFB %.1fms  poisoned TTFB %.1fms",
                  rh_csd_verdict_str(rep.verdict), base_t.ttfb_ms, pois_t.ttfb_ms);
     else
-        snprintf(r->status, sizeof(r->status), "CSD: %s  |  baseline %zu resp, poisoned %zu resp",
-                 rh_csd_verdict_str(rep.verdict), rep.baseline_responses, rep.poisoned_responses);
+        snprintf(r->status, sizeof(r->status), "CSD: %s  |  baseline %zu resp, %s %zu resp",
+                 rh_csd_verdict_str(rep.verdict), rep.baseline_responses,
+                 pause_mode ? "after-rest" : "poisoned", rep.poisoned_responses);
 
+    rh_buf_free(&early_resp);
     rh_buf_free(&baseline_resp);
     rh_buf_free(&poisoned_resp);
 }

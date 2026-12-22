@@ -285,3 +285,75 @@ rh_err rh_raw_send_sequence(const char *host, uint16_t port, int use_tls, int in
 
     return RH_OK;
 }
+
+rh_err rh_raw_send_paused(const char *host, uint16_t port, int use_tls, int insecure,
+                    const rh_buf *part1, int pause_ms, const rh_buf *part2,
+                    rh_buf *early_out, rh_buf *final_out, rh_timing *timing_out)
+{
+    if (!host || !part1 || !part2 || !early_out || !final_out) return RH_ERR_INVAL;
+    if (pause_ms < 0) pause_ms = 0;
+    if (timing_out)
+    {
+        timing_out->ttfb_ms  = -1.0;
+        timing_out->total_ms = -1.0;
+    }
+
+    rh_transport t;
+    rh_err e = connect_transport(host, port, use_tls, insecure, &t);
+    if (e != RH_OK) return e;
+
+    struct timespec t_connect;
+    clock_gettime(CLOCK_MONOTONIC, &t_connect);
+
+    /* 1. the request head (or whatever the caller split off) */
+    e = rh_send_all(&t, part1->data, part1->len);
+    if (e != RH_OK)
+    {
+        t.close(&t);
+        return e;
+    }
+
+    /* 2. the pause: wait up to pause_ms, collecting any early response (the tell) */
+    e = rh_buf_init(early_out, 0);
+    if (e != RH_OK)
+    {
+        t.close(&t);
+        return e;
+    }
+    e = rh_recv_until_idle(&t, early_out, pause_ms);
+    if (e != RH_OK)
+    {
+        t.close(&t);
+        rh_buf_free(early_out);
+        return e;
+    }
+
+    /* 3. the rest. The peer may have answered-and-closed during the pause, so a write failure
+     *    here is best-effort, not fatal - the early response already carries the finding. */
+    e = rh_buf_init(final_out, 0);
+    if (e != RH_OK)
+    {
+        t.close(&t);
+        rh_buf_free(early_out);
+        return e;
+    }
+
+    rh_err se = rh_send_all(&t, part2->data, part2->len);
+    if (se == RH_OK)
+    {
+        e = rh_recv_until_idle(&t, final_out, RH_RAW_IDLE_TIMEOUT_MS);
+        if (e != RH_OK)
+        {
+            t.close(&t);
+            rh_buf_free(early_out);
+            rh_buf_free(final_out);
+            return e;
+        }
+    }
+
+    struct timespec t_end;
+    clock_gettime(CLOCK_MONOTONIC, &t_end);
+    fill_timing(timing_out, &t_connect, &t, &t_end);
+    t.close(&t);
+    return RH_OK;
+}

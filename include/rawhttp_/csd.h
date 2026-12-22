@@ -54,6 +54,8 @@ typedef struct
     size_t poisoned_responses; /* HTTP responses in the poison+follow-up stream (clean == base+1) */
     int baseline_status;       /* status of the lone follow-up's response, or -1                 */
     int poisoned_last_status;  /* status of the LAST response in the poisoned stream, or -1       */
+    size_t early_responses;    /* pause mode only: HTTP responses seen DURING the pause (0 = none) */
+    int early_status;          /* pause mode only: status of the first early response, or -1       */
 } rh_csd_report;
 
 /*
@@ -70,6 +72,20 @@ typedef struct
  * Both buffers may be empty (a hang or connection error upstream); that yields RH_CSD_INCONCLUSIVE.
  */
 rh_err rh_csd_analyze(const rh_buf *baseline, const rh_buf *poisoned, rh_csd_report *out);
+
+/*
+ * Pause-based CL.0 variant of rh_csd_analyze. Some servers only desync when the request is sent in
+ * two parts with a gap: they act on the HEAD alone (a header-triggered redirect/error, or a read
+ * timeout) and answer BEFORE the announced body arrives. `early` is whatever the peer sent DURING
+ * the pause (from rh_raw_send_paused); `final` is what it sent after the rest of the request.
+ *
+ * If `early` holds any HTTP response, the server answered the head before the body -> RH_CSD_DESYNC,
+ * the definitive pause-based tell. Otherwise this falls back to comparing `baseline` (the follow-up
+ * alone) against `final` exactly like rh_csd_analyze, so a desync that only shows on the follow-up
+ * is still caught. `early_responses` / `early_status` are always filled.
+ */
+rh_err rh_csd_analyze_pause(const rh_buf *early, const rh_buf *baseline, const rh_buf *final,
+                            rh_csd_report *out);
 
 /* Human-readable one-word verdict ("vulnerable" / "clean" / "inconclusive"). Never NULL. */
 const char *rh_csd_verdict_str(rh_csd_verdict v);

@@ -265,6 +265,8 @@ clean `baseline + 1`), the body leaked onto the connection → **vulnerable**.
 | `--smuggled BYTES` | Body left to prefix the next request. An inert marker is enough to detect the leak (it corrupts the follow-up into an error); pass a full request for a working PoC. | `SMUGGLED` |
 | `--cl1 N` | Override the `Content-Length`, verbatim. `N` **larger** than the body makes the backend hang waiting for bytes that never arrive — the timing tell; pair with `--timing`. | body length |
 | `--probe-path PATH` | Path for the follow-up `GET` whose response is compared. Use a path that normally answers. | `/` |
+| `--pause MS` | **Pause-based CL.0.** Split the poison, send part 1, wait `MS` for an early response, then send the rest. A server that answers the **head** before the body is the pause-based tell. | off |
+| `--pause-at N` | Split at byte offset `N` instead of after the head. Needs `--pause`. | after head |
 | `--timing` | Also print baseline-vs-poisoned TTFB/total. | off |
 
 Exit status is always `0` on a completed run; the verdict (on stderr) carries the finding.
@@ -279,7 +281,19 @@ rawhttp --csd --target victim.lab:80 --path /redirect --cl1 100 --timing
 # Working PoC: smuggle a complete request as the leaked body
 rawhttp --csd --target victim.lab:80 --path /redirect \
         --smuggled $'GET /404 HTTP/1.1\r\nX-Ignore: x' --probe-path /
+
+# Pause-based CL.0: some servers only desync when you pause after the head
+rawhttp --csd --target victim.lab:80 --path /redirect --pause 500
+
+# Pause mid-body instead of after the head
+rawhttp --csd --target victim.lab:80 --path /redirect --pause 500 --pause-at 40
 ```
+
+**Pause-based detection.** When `--pause MS` is set the run reports a third line,
+`during pause: N response(s)`. Any response seen during the pause means the server
+answered the request head before the body arrived — a definitive pause-based CL.0.
+If the pause stays silent, the verdict falls back to the normal baseline-vs-follow-up
+comparison, so a plain CL.0 is still caught.
 
 ---
 

@@ -45,6 +45,9 @@ HTTP/1.1 200 OK
   keep-alive poison POST + a follow-up on one connection, compares the
   follow-up's response against a clean baseline, and prints a
   **vulnerable / clean / inconclusive** verdict — no front/back chain needed.
+  `--pause MS` adds **pause-based CL.0** detection: split the request and watch
+  for the server answering the head before the body arrives (`--pause-at N` sets
+  the split offset).
 - **HTTP/2** — `--h2 --target host:port`: a general HTTP/2 client that sends
   one request on stream 1 (TLS + ALPN `h2` by default, `--h2c` for cleartext
   prior-knowledge) and decodes the response. Like the rest of the tool it does

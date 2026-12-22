@@ -139,6 +139,10 @@ static void init_csd(rh_tui_config *c)
     f->hint = "blank = body length; larger = backend-hang (use Timing)";
     f = push(c, RH_F_PROBEPATH, "Probe path", RH_FLD_TEXT); set_text(f, "/");
     f->hint = "follow-up GET path whose response is compared";
+    f = push(c, RH_F_PAUSE, "Pause (ms)", RH_FLD_NUMBER);
+    f->hint = "pause-based CL.0: split + wait for an early response (blank = off)";
+    f = push(c, RH_F_PAUSEAT, "Pause at (byte)", RH_FLD_NUMBER);
+    f->hint = "split offset; blank = after head (needs Pause)";
     f = push(c, RH_F_TLS, "TLS", RH_FLD_TOGGLE);
     f = push(c, RH_F_INSECURE, "Skip TLS verify", RH_FLD_TOGGLE);
     f = push(c, RH_F_TIMING, "Timing", RH_FLD_TOGGLE); f->hint = "baseline vs poisoned TTFB/total";

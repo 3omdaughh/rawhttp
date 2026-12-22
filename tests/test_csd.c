@@ -160,6 +160,56 @@ static void test_analyze_inconclusive(void)
     rh_buf_free(&base); rh_buf_free(&pois);
 }
 
+/* pause-based: an early response (server answered the head before the body) => desync */
+static void test_analyze_pause_early(void)
+{
+    rh_buf early, base, fin;
+    set_buf(&early, "HTTP/1.1 301 Moved Permanently\r\nLocation: /\r\n\r\n"); /* answered the head */
+    set_buf(&base,  "HTTP/1.1 200 OK\r\n\r\nhi");
+    set_buf(&fin,   ""); /* peer closed after the early response; rest never answered */
+    rh_csd_report r;
+    assert(rh_csd_analyze_pause(&early, &base, &fin, &r) == RH_OK);
+    assert(r.early_responses == 1);
+    assert(r.early_status == 301);
+    assert(r.verdict == RH_CSD_DESYNC);
+    printf("test_analyze_pause_early passed\n");
+    rh_buf_free(&early); rh_buf_free(&base); rh_buf_free(&fin);
+}
+
+/* pause-based: no early response, follow-up unchanged => clean (falls back to the compare) */
+static void test_analyze_pause_clean(void)
+{
+    rh_buf early, base, fin;
+    set_buf(&early, ""); /* silent during the pause - healthy */
+    set_buf(&base,  "HTTP/1.1 200 OK\r\n\r\nhi");
+    set_buf(&fin,   "HTTP/1.1 200 OK\r\n\r\nok"          /* poison answered */
+                    "HTTP/1.1 200 OK\r\n\r\nhi");        /* follow-up answered normally */
+    rh_csd_report r;
+    assert(rh_csd_analyze_pause(&early, &base, &fin, &r) == RH_OK);
+    assert(r.early_responses == 0);
+    assert(r.early_status == -1);
+    assert(r.verdict == RH_CSD_CLEAN);
+    printf("test_analyze_pause_clean passed\n");
+    rh_buf_free(&early); rh_buf_free(&base); rh_buf_free(&fin);
+}
+
+/* pause-based: no early response, but the follow-up got corrupted => still caught via fallback */
+static void test_analyze_pause_fallback_desync(void)
+{
+    rh_buf early, base, fin;
+    set_buf(&early, "");
+    set_buf(&base,  "HTTP/1.1 200 OK\r\n\r\nhi");
+    set_buf(&fin,   "HTTP/1.1 200 OK\r\n\r\nok"
+                    "HTTP/1.1 400 Bad Request\r\n\r\n");
+    rh_csd_report r;
+    assert(rh_csd_analyze_pause(&early, &base, &fin, &r) == RH_OK);
+    assert(r.early_responses == 0);
+    assert(r.poisoned_last_status == 400);
+    assert(r.verdict == RH_CSD_DESYNC);
+    printf("test_analyze_pause_fallback_desync passed\n");
+    rh_buf_free(&early); rh_buf_free(&base); rh_buf_free(&fin);
+}
+
 static void test_verdict_str(void)
 {
     assert(strcmp(rh_csd_verdict_str(RH_CSD_CLEAN), "clean") == 0);
@@ -178,6 +228,9 @@ signed main(void)
     test_analyze_desync_status();
     test_analyze_desync_swallowed();
     test_analyze_inconclusive();
+    test_analyze_pause_early();
+    test_analyze_pause_clean();
+    test_analyze_pause_fallback_desync();
     test_verdict_str();
     printf("all CSD checks passed\n");
     return 0;

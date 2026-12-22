@@ -157,6 +157,9 @@ static void print_usage(const char *argv0)
             "       --cl1 N             override the Content-Length (N > body length => backend hang;\n"
             "                           use with --timing)\n"
             "       --probe-path PATH   path for the follow-up GET whose response is compared (default /)\n"
+            "       --pause MS          pause-based CL.0: split the poison, wait MS for an early\n"
+            "                           response (server answering the head before the body = the tell)\n"
+            "       --pause-at N        split at byte offset N instead of after the head (needs --pause)\n"
             "       --timing            also print baseline vs poisoned TTFB/total (backend-hang tell)\n"
             "\n"
             "HTTP/2 client - sends one H2 request on stream 1, decodes the response:\n"
@@ -479,6 +482,16 @@ static int run_smuggle_mode(const char *technique_name, const char *target,
     return rc;
 }
 
+/* Byte offset just past the request head ("\r\n\r\n"), or b->len if there is no blank line. */
+static size_t head_split_offset(const rh_buf *b)
+{
+    for (size_t i = 0; i + 4 <= b->len; i++)
+        if (b->data[i] == '\r' && b->data[i+1] == '\n' &&
+            b->data[i+2] == '\r' && b->data[i+3] == '\n')
+            return i + 4;
+    return b->len;
+}
+
 /*
  * --csd: client-side desync detector. Builds a keep-alive "poison" POST whose body is left to
  * prefix the next request, then runs the browser-style confirmation automatically:
@@ -487,14 +500,24 @@ static int run_smuggle_mode(const char *technique_name, const char *target,
  * rh_csd_analyze compares the two: if the follow-up's response changed or vanished, the body
  * leaked onto the connection => the endpoint is CSD-vulnerable. Unlike --smuggle this does not
  * just dump bytes for a human to read - it prints a verdict (and the raw poisoned stream).
+ *
+ * pause_ms >= 0 switches to PAUSE-BASED CL.0: the poison is split (at pause_at bytes, or just after
+ * the head when pause_at < 0), part 1 is sent, then we wait pause_ms for an early response - a
+ * server that answers the head before the body is the pause-based tell - before sending the rest.
  */
 static int run_csd_mode(const char *target, const char *path, const char *smuggle_host,
                         const char *smuggled, long cl1, const char *probe_path,
-                        int use_tls, int insecure, int show_timing)
+                        long pause_ms, long pause_at, int use_tls, int insecure, int show_timing)
 {
     if (!target)
     {
         fprintf(stderr, "[!] error: --csd requires --target host:port\n");
+        return 1;
+    }
+
+    if (pause_at >= 0 && pause_ms < 0)
+    {
+        fprintf(stderr, "[!] error: --pause-at needs --pause MS (the pause duration)\n");
         return 1;
     }
 
@@ -531,8 +554,10 @@ static int run_csd_mode(const char *target, const char *path, const char *smuggl
         return 1;
     }
 
-    fprintf(stderr, "--- CSD poison, sending %zu bytes to %s:%u%s ---\n", poison.len, host, port,
-            use_tls ? " (TLS)" : "");
+    int pause_mode = pause_ms >= 0;
+
+    fprintf(stderr, "--- CSD%s poison, sending %zu bytes to %s:%u%s ---\n",
+            pause_mode ? " (pause-based)" : "", poison.len, host, port, use_tls ? " (TLS)" : "");
     hex_dump(stderr, poison.data, poison.len);
     fprintf(stderr, "--- follow-up (GET %s, same connection) ---\n", fup_path);
     hex_dump(stderr, followup.data, followup.len);
@@ -545,19 +570,54 @@ static int run_csd_mode(const char *target, const char *path, const char *smuggl
     if (berr != RH_OK)
         fprintf(stderr, "--- [!] baseline follow-up send failed: %s ---\n", rh_strerror(berr));
 
-    /* 2. poisoned: poison + follow-up back-to-back on one connection */
-    rh_buf payloads[2];
-    payloads[0] = poison;
-    payloads[1] = followup;
-    rh_buf poisoned_resp = {0};
+    rh_buf poisoned_resp = {0};   /* the follow-up's stream (whole poisoned conn, or pause 'final') */
+    rh_buf early_resp    = {0};   /* pause mode only: bytes seen DURING the pause */
     rh_timing poisoned_timing = { -1.0, -1.0 };
-    rh_err perr = rh_raw_send_sequence(host, port, use_tls, insecure, payloads, 2, &poisoned_resp,
-                                       &poisoned_timing);
-    if (perr != RH_OK)
-        fprintf(stderr, "--- [!] poisoned sequence send failed: %s ---\n", rh_strerror(perr));
-
     rh_csd_report rep;
-    rh_csd_analyze(&baseline_resp, &poisoned_resp, &rep);
+
+    if (pause_mode)
+    {
+        /* 2p. split the poison, send part 1, wait, then send the rest + follow-up */
+        size_t split = (pause_at >= 0) ? (size_t)pause_at : head_split_offset(&poison);
+        if (split > poison.len) split = poison.len;
+
+        rh_buf part1 = {0}, part2 = {0};
+        if (rh_buf_init(&part1, 0) != RH_OK || rh_buf_init(&part2, 0) != RH_OK ||
+            rh_buf_append(&part1, poison.data, split) != RH_OK ||
+            rh_buf_append(&part2, poison.data + split, poison.len - split) != RH_OK ||
+            rh_buf_append(&part2, followup.data, followup.len) != RH_OK)
+        {
+            fprintf(stderr, "[!] error: out of memory building pause split\n");
+            rh_buf_free(&part1); rh_buf_free(&part2);
+            rh_buf_free(&baseline_resp); rh_buf_free(&poison); rh_buf_free(&followup);
+            free(host);
+            return 1;
+        }
+
+        fprintf(stderr, "--- split at %zu bytes, pausing %ldms before the rest ---\n",
+                split, pause_ms);
+        rh_err pperr = rh_raw_send_paused(host, port, use_tls, insecure, &part1, (int)pause_ms,
+                                          &part2, &early_resp, &poisoned_resp, &poisoned_timing);
+        rh_buf_free(&part1);
+        rh_buf_free(&part2);
+        if (pperr != RH_OK)
+            fprintf(stderr, "--- [!] paused send failed: %s ---\n", rh_strerror(pperr));
+
+        rh_csd_analyze_pause(&early_resp, &baseline_resp, &poisoned_resp, &rep);
+    }
+    else
+    {
+        /* 2. poisoned: poison + follow-up back-to-back on one connection */
+        rh_buf payloads[2];
+        payloads[0] = poison;
+        payloads[1] = followup;
+        rh_err perr = rh_raw_send_sequence(host, port, use_tls, insecure, payloads, 2,
+                                           &poisoned_resp, &poisoned_timing);
+        if (perr != RH_OK)
+            fprintf(stderr, "--- [!] poisoned sequence send failed: %s ---\n", rh_strerror(perr));
+
+        rh_csd_analyze(&baseline_resp, &poisoned_resp, &rep);
+    }
 
     if (show_timing)
     {
@@ -567,19 +627,28 @@ static int run_csd_mode(const char *target, const char *path, const char *smuggl
                 poisoned_timing.ttfb_ms, poisoned_timing.total_ms);
     }
 
-    fprintf(stderr, "--- CSD verdict: %s ---\n", rh_csd_verdict_str(rep.verdict));
+    fprintf(stderr, "--- CSD%s verdict: %s ---\n", pause_mode ? " (pause-based)" : "",
+            rh_csd_verdict_str(rep.verdict));
     fprintf(stderr, "    baseline: %zu response(s), status %d\n",
             rep.baseline_responses, rep.baseline_status);
-    fprintf(stderr, "    poisoned: %zu response(s), last status %d (clean would be %zu, status %d)\n",
+    if (pause_mode)
+        fprintf(stderr, "    during pause: %zu response(s), status %d\n",
+                rep.early_responses, rep.early_status);
+    fprintf(stderr, "    %s: %zu response(s), last status %d (clean would be %zu, status %d)\n",
+            pause_mode ? "after rest" : "poisoned",
             rep.poisoned_responses, rep.poisoned_last_status,
             rep.baseline_responses + 1, rep.baseline_status);
-    if (rep.verdict == RH_CSD_DESYNC)
+    if (pause_mode && rep.early_responses >= 1)
+        fprintf(stderr, "    the server answered the head BEFORE the body - pause-based CL.0 "
+                "desync.\n");
+    else if (rep.verdict == RH_CSD_DESYNC)
         fprintf(stderr, "    the follow-up's response changed on the shared connection - the "
                 "poison body leaked into it.\n");
     else if (rep.verdict == RH_CSD_INCONCLUSIVE)
         fprintf(stderr, "    no usable responses to compare (hang or connection error); try "
-                "--timing, or a larger --cl1 to probe for a backend hang.\n");
+                "--timing, a larger --cl1, or a longer --pause.\n");
 
+    rh_buf_free(&early_resp);
     fprintf(stderr, "--- poisoned stream, %zu bytes ---\n", poisoned_resp.len);
     ssize_t written = write(STDOUT_FILENO, poisoned_resp.data, poisoned_resp.len);
     if (written < 0 || (size_t)written != poisoned_resp.len)
@@ -1217,6 +1286,8 @@ signed main(int argc, char** argv)
     const char *probe_path              = NULL;   /* --probe-path: follow-up GET path (default /rawhttp-probe) */
     int show_timing                     = 0;
     int csd_mode                        = 0;      /* --csd: client-side desync detector */
+    long pause_ms                       = -1;     /* --csd --pause MS: pause-based CL.0 (off = -1) */
+    long pause_at                       = -1;     /* --csd --pause-at N: split offset (default after head) */
 
     int h2_client                       = 0;      /* --h2: general HTTP/2 client */
     const char *h2_smuggle              = NULL;   /* --h2smuggle cl|te|crlf */
@@ -1359,6 +1430,16 @@ signed main(int argc, char** argv)
             probe = 1;   /* specifying a path implies --probe */
         }
         else if (strcmp(argv[i], "--csd") == 0) csd_mode = 1;
+        else if (strcmp(argv[i], "--pause") == 0)
+        {
+            if (i+1 >= argc) { print_usage(argv[0]); free(headers); return 1; }
+            pause_ms = strtol(argv[++i], NULL, 10);
+        }
+        else if (strcmp(argv[i], "--pause-at") == 0)
+        {
+            if (i+1 >= argc) { print_usage(argv[0]); free(headers); return 1; }
+            pause_at = strtol(argv[++i], NULL, 10);
+        }
         else if (strcmp(argv[i], "--h2") == 0) h2_client = 1;
         else if (strcmp(argv[i], "--h2c") == 0) h2c = 1;
         else if (strcmp(argv[i], "--h2smuggle") == 0)
@@ -1598,7 +1679,7 @@ signed main(int argc, char** argv)
         free(headers);
         if (have_data_file_buf) rh_buf_free(&data_file_buf);
         return run_csd_mode(target, smuggle_path, smuggle_host, smuggled, cl1, probe_path,
-                use_tls, insecure, show_timing);
+                pause_ms, pause_at, use_tls, insecure, show_timing);
     }
 
     if (fuzz_file)

@@ -304,6 +304,41 @@ rawhttp --csd --target victim.lab:80 --path /redirect \
         --smuggled $'GET /404 HTTP/1.1\r\nX-Ignore: x' --probe-path /
 ```
 
+### Pause-based CL.0 (`--pause`)
+
+Some servers do **not** desync when the whole request arrives in one burst, but **do**
+when there is a gap between the head and the body. The server acts on the request head
+alone — a header-triggered redirect or error, or simply its own read timeout — and emits
+a response **before** the announced body arrives. The body is then left on the connection
+as the start of the next request: a CL.0 that only the pause unlocks.
+
+`--pause MS` splits the poison request, sends the head, waits `MS` collecting anything the
+server sends during the gap, then sends the rest. **An early response during the pause is
+the definitive tell** — the server answered the head before it had the body:
+
+```
+--- CSD (pause-based) verdict: vulnerable ---
+    baseline: 1 response(s), status 200
+    during pause: 1 response(s), status 301
+    after rest: 0 response(s), last status -1 (clean would be 2, status 200)
+    the server answered the head BEFORE the body - pause-based CL.0 desync.
+```
+
+By default the split falls just after the head (`\r\n\r\n`); `--pause-at N` moves it to an
+arbitrary byte offset for servers that desync mid-body. If the pause stays silent, the
+verdict falls back to the normal baseline-vs-follow-up comparison, so an ordinary CL.0 is
+still caught.
+
+```sh
+# pause-based detection: wait 500ms after the head for an early response
+rawhttp --csd --target victim.lab:80 --path /redirect --pause 500
+
+# split 40 bytes in instead of after the head
+rawhttp --csd --target victim.lab:80 --path /redirect --pause 500 --pause-at 40
+```
+
+The split-send is `rh_raw_send_paused`; the early-response check is `rh_csd_analyze_pause`.
+
 ---
 
 ## Confirming a desync (`--probe`)

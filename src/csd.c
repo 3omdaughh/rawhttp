@@ -100,6 +100,23 @@ static size_t count_responses(const char *data, size_t len, int *first_status, i
     return count;
 }
 
+/*
+ * The shared verdict rule used by both analyzers. A clean server answers the poison AND the
+ * follow-up, so the poisoned stream should hold exactly one more response than the baseline, and
+ * its last response should match the follow-up's own (same status). Deviations mean the leftover
+ * body touched the connection:
+ *   - fewer responses than base+1  -> the follow-up was swallowed behind the leaked body
+ *   - a differing last status      -> the follow-up was corrupted into another response
+ */
+static rh_csd_verdict classify(size_t base_n, int base_last, size_t pois_n, int pois_last)
+{
+    if (pois_n == 0)                                            return RH_CSD_INCONCLUSIVE;
+    if (pois_n < base_n + 1)                                    return RH_CSD_DESYNC;
+    if (base_last >= 0 && pois_last >= 0 && pois_last != base_last) return RH_CSD_DESYNC;
+    if (base_n == 0 || base_last < 0 || pois_last < 0)          return RH_CSD_INCONCLUSIVE;
+    return RH_CSD_CLEAN;
+}
+
 rh_err rh_csd_analyze(const rh_buf *baseline, const rh_buf *poisoned, rh_csd_report *out)
 {
     if (!baseline || !poisoned || !out) return RH_ERR_INVAL;
@@ -111,39 +128,45 @@ rh_err rh_csd_analyze(const rh_buf *baseline, const rh_buf *poisoned, rh_csd_rep
     size_t pois_n = count_responses(poisoned->data, poisoned->len, &pois_first, &pois_last);
     (void)pois_first;
 
-    out->baseline_responses  = base_n;
-    out->poisoned_responses  = pois_n;
-    out->baseline_status     = base_first;
+    out->baseline_responses   = base_n;
+    out->poisoned_responses   = pois_n;
+    out->baseline_status      = base_first;
     out->poisoned_last_status = pois_last;
+    out->early_responses      = 0;
+    out->early_status         = -1;
 
-    /*
-     * A clean server answers the poison AND the follow-up, so the poisoned stream should hold
-     * exactly one more response than the baseline, and its last response should match the
-     * follow-up's own (same status). Deviations mean the leftover body touched the connection:
-     *   - fewer responses than base+1  -> the follow-up was swallowed behind the leaked body
-     *   - a differing last status      -> the follow-up was corrupted into another response
-     */
-    if (pois_n == 0)
-    {
-        out->verdict = RH_CSD_INCONCLUSIVE;
-    }
-    else if (pois_n < base_n + 1)
-    {
+    out->verdict = classify(base_n, base_last, pois_n, pois_last);
+    return RH_OK;
+}
+
+rh_err rh_csd_analyze_pause(const rh_buf *early, const rh_buf *baseline, const rh_buf *final,
+                            rh_csd_report *out)
+{
+    if (!early || !baseline || !final || !out) return RH_ERR_INVAL;
+
+    int early_first = -1, early_last = -1;
+    int base_first = -1, base_last = -1;
+    int fin_first = -1, fin_last = -1;
+
+    size_t early_n = count_responses(early->data, early->len, &early_first, &early_last);
+    size_t base_n  = count_responses(baseline->data, baseline->len, &base_first, &base_last);
+    size_t fin_n   = count_responses(final->data, final->len, &fin_first, &fin_last);
+    (void)early_last;
+    (void)fin_first;
+
+    out->baseline_responses   = base_n;
+    out->poisoned_responses   = fin_n;
+    out->baseline_status      = base_first;
+    out->poisoned_last_status = fin_last;
+    out->early_responses      = early_n;
+    out->early_status         = early_first;
+
+    /* An early response - the server answered the head before the body - is the definitive
+     * pause-based CL.0 tell. Otherwise fall back to the follow-up comparison. */
+    if (early_n >= 1)
         out->verdict = RH_CSD_DESYNC;
-    }
-    else if (base_last >= 0 && pois_last >= 0 && pois_last != base_last)
-    {
-        out->verdict = RH_CSD_DESYNC;
-    }
-    else if (base_n == 0 || base_last < 0 || pois_last < 0)
-    {
-        /* No trustworthy follow-up status to compare against on at least one side. */
-        out->verdict = RH_CSD_INCONCLUSIVE;
-    }
     else
-    {
-        out->verdict = RH_CSD_CLEAN;
-    }
+        out->verdict = classify(base_n, base_last, fin_n, fin_last);
 
     return RH_OK;
 }

@@ -67,8 +67,29 @@ rh_err rh_raw_send_and_dump(const char *host, uint16_t port, int use_tls, int in
  * first byte of ANY response in the combined stream, and to the end of the whole combined read.
  * */
 
-rh_err rh_raw_send_sequence(const char *host, uint16_t port, int use_tls, int insecure, 
+rh_err rh_raw_send_sequence(const char *host, uint16_t port, int use_tls, int insecure,
                     const rh_buf *payloads, size_t count, rh_buf *combined_response_out,
                     rh_timing *timing_out);
+
+/*
+ * Pause-based send on ONE connection, for pause-based CL.0 detection: writes `part1`, then WAITS
+ * up to `pause_ms` collecting anything the peer sends during that gap into `early_out`, then writes
+ * `part2` and collects the rest into `final_out`.
+ *
+ * The pause window is the whole point: a pause-based CL.0 server acts on the request HEAD alone
+ * (a header-triggered redirect/error, or a read-timeout) and answers BEFORE the announced body
+ * arrives - so any bytes in `early_out` are the desync tell. A healthy server stays silent until
+ * the body completes the request, leaving `early_out` empty and answering into `final_out`.
+ *
+ * Both `early_out` and `final_out` are rh_buf_init'd by this function. `pause_ms` doubles as the
+ * idle timeout for the early read (see rh_recv_until_idle), so a larger value both waits longer and
+ * tolerates a slower early response. If the peer closes after the early response, writing `part2`
+ * may fail; that is not treated as a hard error (the early response already carries the finding) -
+ * `final_out` is simply left empty and RH_OK is returned. A failure to connect or to write `part1`
+ * is returned as an error. `timing_out` is optional (see rh_raw_send_and_dump).
+ */
+rh_err rh_raw_send_paused(const char *host, uint16_t port, int use_tls, int insecure,
+                    const rh_buf *part1, int pause_ms, const rh_buf *part2,
+                    rh_buf *early_out, rh_buf *final_out, rh_timing *timing_out);
 
 #endif /* RAWHTTP_RAW_H */
