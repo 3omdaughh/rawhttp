@@ -450,6 +450,35 @@ static size_t line_end(const rh_buf *b, size_t pos)
     return pos;   /* index of the '\n' or b->len */
 }
 
+/* Move `cur` one visual line down, keeping its column where the next line is
+ * long enough; otherwise clamp to that line's end. Returns cur unchanged when
+ * already on the last line. */
+static size_t cur_line_down(const rh_buf *b, size_t cur)
+{
+    size_t col = cur - line_start(b, cur);
+    size_t nl  = line_end(b, cur);
+    if (nl < b->len)
+    {
+        size_t ns = nl + 1;
+        size_t ne = line_end(b, ns);
+        return ns + col < ne ? ns + col : ne;
+    }
+    return cur;
+}
+/* Move `cur` one visual line up, same column-keeping rule. */
+static size_t cur_line_up(const rh_buf *b, size_t cur)
+{
+    size_t ls  = line_start(b, cur);
+    size_t col = cur - ls;
+    if (ls > 0)
+    {
+        size_t ps = line_start(b, ls - 1);
+        size_t pe = ls - 1;
+        return ps + col < pe ? ps + col : pe;
+    }
+    return cur;
+}
+
 /* keep the cursor's line within the request pane viewport */
 static void editor_follow_cursor(rh_tui_tab *a)
 {
@@ -484,7 +513,10 @@ static int handle_editor(rh_tui_tab *a, int ch)
             break;
         case KEY_LEFT:  if (a->ecur > 0) a->ecur--; break;
         case KEY_RIGHT: if (a->ecur < b->len) a->ecur++; break;
-        case KEY_UP: case KEY_DOWN: break;         /* keep edits simple/linear */
+        case KEY_UP:    a->ecur = cur_line_up(b, a->ecur); break;
+        case KEY_DOWN:  a->ecur = cur_line_down(b, a->ecur); break;
+        case KEY_HOME:  a->ecur = line_start(b, a->ecur); break;
+        case KEY_END:   a->ecur = line_end(b, a->ecur); break;
         case KEY_RESIZE: break;
         default:
             if (ch == '\t' || (ch >= 0x20 && ch < 0x7f) || (ch >= 0x80 && ch <= 0xff))
@@ -512,32 +544,10 @@ static int handle_editor(rh_tui_tab *a, int ch)
         break;
     case 'h': case KEY_LEFT:  if (a->ecur > 0) a->ecur--; break;
     case 'l': case KEY_RIGHT: if (a->ecur < b->len) a->ecur++; break;
-    case 'j': case KEY_DOWN:
-    {
-        size_t col = a->ecur - line_start(b, a->ecur);
-        size_t nl = line_end(b, a->ecur);
-        if (nl < b->len)
-        {
-            size_t ns = nl + 1;
-            size_t ne = line_end(b, ns);
-            a->ecur = ns + col < ne ? ns + col : ne;
-        }
-        break;
-    }
-    case 'k': case KEY_UP:
-    {
-        size_t ls = line_start(b, a->ecur);
-        size_t col = a->ecur - ls;
-        if (ls > 0)
-        {
-            size_t ps = line_start(b, ls - 1);
-            size_t pe = ls - 1;
-            a->ecur = ps + col < pe ? ps + col : pe;
-        }
-        break;
-    }
-    case '0':                                      a->ecur = line_start(b, a->ecur); break;
-    case '$':                                      a->ecur = line_end(b, a->ecur); break;
+    case 'j': case KEY_DOWN:                       a->ecur = cur_line_down(b, a->ecur); break;
+    case 'k': case KEY_UP:                         a->ecur = cur_line_up(b, a->ecur); break;
+    case '0': case KEY_HOME:                       a->ecur = line_start(b, a->ecur); break;
+    case '$': case KEY_END:                        a->ecur = line_end(b, a->ecur); break;
     case 'G':                                      a->ecur = b->len; break;
     case 'x':                                      rbuf_delete(b, a->ecur); break;
     case KEY_ENTER: case '\n': case '\r':          /* resend edited bytes */
@@ -592,27 +602,10 @@ static int handle_compose(rh_tui_tab *a, int ch)
         break;
     case KEY_LEFT:  if (a->compose_cur > 0) a->compose_cur--; break;
     case KEY_RIGHT: if (a->compose_cur < b->len) a->compose_cur++; break;
-    case KEY_DOWN:
-    {
-        size_t col = a->compose_cur - line_start(b, a->compose_cur);
-        size_t nl = line_end(b, a->compose_cur);
-        if (nl < b->len)
-        {
-            size_t ns = nl + 1, ne = line_end(b, ns);
-            a->compose_cur = ns + col < ne ? ns + col : ne;
-        }
-        break;
-    }
-    case KEY_UP:
-    {
-        size_t ls = line_start(b, a->compose_cur), col = a->compose_cur - ls;
-        if (ls > 0)
-        {
-            size_t ps = line_start(b, ls - 1), pe = ls - 1;
-            a->compose_cur = ps + col < pe ? ps + col : pe;
-        }
-        break;
-    }
+    case KEY_DOWN:  a->compose_cur = cur_line_down(b, a->compose_cur); break;
+    case KEY_UP:    a->compose_cur = cur_line_up(b, a->compose_cur); break;
+    case KEY_HOME:  a->compose_cur = line_start(b, a->compose_cur); break;
+    case KEY_END:   a->compose_cur = line_end(b, a->compose_cur); break;
     case KEY_RESIZE: break;
     default:
         if (ch >= 0x20 && ch < 0x7f) { rbuf_insert(b, a->compose_cur, ch); a->compose_cur++; }
